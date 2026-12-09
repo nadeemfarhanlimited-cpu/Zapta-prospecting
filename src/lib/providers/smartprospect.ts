@@ -22,6 +22,13 @@ async function post(path: string, body: unknown) {
   }, { provider: "smartprospect", perMinute, redact: [key] })) as Record<string, unknown>;
 }
 
+export async function spSearchRaw(body: Record<string, unknown>) {
+  const res = await post("/search-contacts", body);
+  if (res.success === false) throw new ProviderError("smartprospect", 200, String(res.message ?? "search failed"), false);
+  const data = (res.data ?? {}) as { list?: SpContact[]; total_count?: number };
+  return { contacts: data.list ?? [], total: Number(data.total_count ?? 0) };
+}
+
 export async function spSearch(f: IcpFilters, scrollId: string | null, limit = 100) {
   const res = await post("/search-contacts", spSearchBody(f, limit, scrollId));
   if (res.success === false) throw new ProviderError("smartprospect", 200, String(res.message ?? "search failed"), false);

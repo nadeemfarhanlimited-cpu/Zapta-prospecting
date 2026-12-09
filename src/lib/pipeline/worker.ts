@@ -116,6 +116,7 @@ const spDiscovery: Handler = async ({ job, f, o, step }) => {
   if (dup) reasons["duplicate in this job"] = dup;
   await bump(job.id, "company_discovery", { processed: contacts.length, passed: people, rejected: noDomain + overCap + dup, reasons });
   await saveCursor(job.id, "company_discovery", { page: pageNo + 1, scroll: scrollId, companies: companies + newCompanies, total_entries: total });
+  if (pageNo === 1 && !contacts.length) await log(job.id, "company_discovery", "warn", "SmartProspect returned 0 contacts for these filters. Use Search Builder → Check match count to see which filter removes everything.", { request: (await import("../providers/smartprospect-params")).spSearchBody(f, 100) });
   const done = !contacts.length || !scrollId || pageNo >= 50 || companies + newCompanies >= o.max_companies;
   return { done, note: done ? `${companies + newCompanies} companies discovered via SmartProspect (${total.toLocaleString()} matching contacts in database).` : undefined };
 };

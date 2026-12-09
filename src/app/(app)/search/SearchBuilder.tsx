@@ -39,6 +39,13 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
   const [o, setO] = useState<JobOptions>(DEFAULT_OPTIONS);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  type Diag = { request: Record<string, unknown>; results: { label: string; total: number | null; error?: string; sample?: Record<string, string>[] }[] };
+  const [diag, setDiag] = useState<Diag | null>(null), [diagBusy, setDiagBusy] = useState(false);
+  async function checkCount() {
+    setDiagBusy(true); setDiag(null); setErr(null);
+    try { setDiag(await api<Diag>("/api/smartprospect/preview", { icp_profile_id: pid })); } catch (e) { setErr((e as Error).message); }
+    setDiagBusy(false);
+  }
   const profile = profiles.find((p) => p.id === pid);
   const f = useMemo(() => (profile ? coerceFilters(profile.filters) : null), [profile]);
   const issues = f ? validateForRun(f) : ["Choose an ICP profile."];
@@ -62,6 +69,25 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
           <Link className="btn-ghost shrink-0" href={`/icp?id=${pid}`}>Edit filters</Link>
         </div>
         {f && <div className="card overflow-hidden"><Summary f={f} /></div>}
+        {f && source === "smartprospect" && (
+          <div className="card p-4 text-sm">
+            <div className="flex items-center justify-between gap-3">
+              <div><div className="font-semibold">Check match count (free)</div><div className="text-xs text-slate-500">Asks SmartProspect how many contacts match — and how many match with each filter removed — before you run a job. No credits used.</div></div>
+              <button className="btn-ghost shrink-0" disabled={diagBusy || !ready.smartprospect?.ready} onClick={checkCount}>{diagBusy ? "Checking…" : "Check match count"}</button>
+            </div>
+            {diag && (
+              <table className="mt-3 w-full">
+                <thead><tr><th className="th">Search</th><th className="th text-right">Matches</th><th className="th">Example results</th></tr></thead>
+                <tbody>{diag.results.map((r) => (
+                  <tr key={r.label} className="border-t border-slate-100">
+                    <td className="td font-medium">{r.label}{r.label.startsWith("Without") && <div className="text-xs font-normal text-slate-400">{JSON.stringify(diag.request[r.label.replace("Without ", "")])}</div>}</td>
+                    <td className={`td tabular text-right ${r.total === 0 ? "text-red-700" : ""}`}>{r.total == null ? <span className="text-red-700">{r.error}</span> : r.total.toLocaleString()}</td>
+                    <td className="td text-xs text-slate-500">{r.sample?.map((x, i) => <div key={i}>{[x.name, x.title, x.company, [x.city, x.state, x.country].filter(Boolean).join(", "), x.industry, x.headcount].filter(Boolean).join(" · ")}</div>)}</td>
+                  </tr>))}</tbody>
+              </table>
+            )}
+          </div>
+        )}
         {f && (
           <details className="card p-4 text-sm">
             <summary className="cursor-pointer font-medium">Provider request preview ({srcLabel})</summary>
