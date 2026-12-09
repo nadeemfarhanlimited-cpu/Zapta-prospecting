@@ -22,7 +22,9 @@ export async function callGrowme(endpoint: GrowmeEndpoint, value: string) {
 }
 
 export async function testGrowme() {
-  const res = await callGrowme("enrich-company", "hubspot.com");
+  const res = (await callGrowme("enrich-company", "hubspot.com")) as Record<string, unknown>;
   const text = JSON.stringify(res);
+  // Growme answers HTTP 200 even on failure; {"state": false, "event": "..."} means the request was rejected.
+  if (res && res.state === false) throw new Error(`Growme rejected the request: ${String(res.event ?? text).slice(0, 300)}`);
   return `Connected. Live response from enrich-company (hubspot.com): ${text.slice(0, 600)}${text.length > 600 ? "…" : ""}`;
 }

@@ -80,7 +80,7 @@ export async function testApollo(): Promise<string> {
   try {
     await call("/mixed_people/api_search", "POST", { per_page: 1, page: 1, person_titles: ["owner"] });
   } catch (e) {
-    return `Key valid, but People API Search failed (needs a master API key): ${(e as Error).message}`;
+    throw new Error(`Key accepted, but searching is blocked: ${(e as Error).message}. Searching needs a paid Apollo plan and a master API key.`);
   }
   return "Connected. Company search, people search and enrichment available.";
 }
