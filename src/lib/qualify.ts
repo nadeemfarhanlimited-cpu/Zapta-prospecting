@@ -61,10 +61,11 @@ function decide(criteria: CriterionResult[], score: number): Decision {
 export type CompanyFacts = {
   name: string | null; industry: string | null; subindustry: string | null; keywords: string[]; description: string | null;
   employee_count: number | null; hq_city: string | null; hq_state: string | null; hq_country: string | null;
+  employee_min?: number | null; employee_max?: number | null;
   hiring?: { title: string | null; posted_at: string | null; is_active: boolean | null }[] | null; // null = not researched
 };
 
-export function qualifyCompany(c: CompanyFacts, f: IcpFilters): Decision {
+export function qualifyCompany(c: CompanyFacts, f: IcpFilters, opts: { hqLocationFromContact?: boolean } = {}): Decision {
   const out: CriterionResult[] = [];
   let score = 0;
   const profile = [c.industry, c.subindustry, c.keywords.join(" | "), c.description, c.name].filter(Boolean).join(" | ") || null;
@@ -86,17 +87,30 @@ export function qualifyCompany(c: CompanyFacts, f: IcpFilters): Decision {
     if (hit) out.push({ criterion: "company type", outcome: "excluded", detail: `looks like "${hit}"` });
   }
 
-  score += evalTri("HQ country", f.countries, c.hq_country, sameCountry, out);
-  score += evalTri("HQ state", f.states, c.hq_state, sameState, out);
-  score += evalTri("HQ city", f.cities, c.hq_city, eqi, out);
+  if (opts.hqLocationFromContact) {
+    // Provider only knows the person's location; location is checked on each contact instead (never assumed here).
+    if (f.countries.required.length + f.states.required.length + f.cities.required.length)
+      out.push({ criterion: "location", outcome: "pass", detail: "checked per contact (provider filters by person location)" });
+  } else {
+    score += evalTri("HQ country", f.countries, c.hq_country, sameCountry, out);
+    score += evalTri("HQ state", f.states, c.hq_state, sameState, out);
+    score += evalTri("HQ city", f.cities, c.hq_city, eqi, out);
+  }
 
   const { min, max, state } = f.employee_range;
   if (state !== "off" && (min != null || max != null)) {
-    const n = c.employee_count;
-    const inRange = n != null && (min == null || n >= min) && (max == null || n <= max);
     const label = `${min ?? "any"}–${max ?? "any"}`;
-    if (state === "required") out.push(n == null ? { criterion: "employees", outcome: "unknown", detail: "headcount not provided" } : { criterion: "employees", outcome: inRange ? "pass" : "fail", detail: `${n} vs ${label}` });
-    else if (n != null) { out.push({ criterion: "employees (preferred)", outcome: inRange ? "preferred_match" : "preferred_miss", detail: `${n}` }); if (inRange) score += 1; }
+    // exact count, or a provider range [lo, hi]: fully inside → pass, fully outside → fail, straddling → unknown
+    const lo = c.employee_count ?? c.employee_min ?? null, hi = c.employee_count ?? c.employee_max ?? null;
+    let res: "pass" | "fail" | "unknown" = "unknown";
+    if (lo != null || hi != null) {
+      const inside = lo != null && (min == null || lo >= min) && (hi != null ? (max == null || hi <= max) : max == null);
+      const outside = (max != null && lo != null && lo > max) || (min != null && hi != null && hi < min);
+      res = inside ? "pass" : outside ? "fail" : "unknown";
+    }
+    const shown = c.employee_count != null ? String(c.employee_count) : lo != null || hi != null ? `${lo ?? "?"}–${hi ?? "+"}` : "not provided";
+    if (state === "required") out.push({ criterion: "employees", outcome: res, detail: res === "unknown" && shown !== "not provided" ? `range ${shown} overlaps ${label}` : `${shown} vs ${label}` });
+    else if (res !== "unknown") { out.push({ criterion: "employees (preferred)", outcome: res === "pass" ? "preferred_match" : "preferred_miss", detail: shown }); if (res === "pass") score += 1; }
   }
 
   const hs = f.hiring_signals;

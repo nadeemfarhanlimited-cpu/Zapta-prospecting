@@ -8,7 +8,7 @@ import { nameDomainKey, normCompanyName } from "./normalize";
  * strictly higher than the source that set the current value. Empty incoming values never overwrite.
  * Emails are never replaced once set — a conflicting email becomes a duplicate review instead.
  */
-export const SOURCE_RANK: Record<string, number> = { manual: 100, apollo: 80, growme: 60, import: 50 };
+export const SOURCE_RANK: Record<string, number> = { manual: 100, apollo: 80, smartprospect: 75, growme: 60, import: 50 };
 const rank = (s: string | undefined) => SOURCE_RANK[s ?? ""] ?? 40;
 
 type Prov = Record<string, { source: string; at: string }>;
@@ -39,7 +39,7 @@ function initialProv(obj: Record<string, unknown>, source: string): Prov {
   return p;
 }
 
-const COMPANY_COLS = ["name", "normalized_name", "domain", "website", "phone", "linkedin_url", "industry", "subindustry", "keywords", "description", "employee_count", "hq_city", "hq_state", "hq_country", "apollo_id"] as const;
+const COMPANY_COLS = ["name", "normalized_name", "domain", "website", "phone", "linkedin_url", "industry", "subindustry", "keywords", "description", "employee_count", "employee_min", "employee_max", "hq_city", "hq_state", "hq_country", "apollo_id"] as const;
 
 export async function upsertCompany(c: PoolClient, input: CompanyInput, source: string, ref: { providerRecordId: string; raw: unknown; jobId: string | null }): Promise<{ id: string; created: boolean }> {
   // identity: apollo id → domain → exact normalized name (only when neither side has a domain)
@@ -62,7 +62,7 @@ export async function upsertCompany(c: PoolClient, input: CompanyInput, source: 
         [id, ...keys.map((k) => (updates as Record<string, unknown>)[k]), JSON.stringify(prov)]);
     }
   } else {
-    const vals = COMPANY_COLS.map((k) => (input as unknown as Record<string, unknown>)[k]);
+    const vals = COMPANY_COLS.map((k) => (input as unknown as Record<string, unknown>)[k] ?? null);
     const r = await c.query(
       `insert into companies(${COMPANY_COLS.join(",")}, field_provenance) values (${COMPANY_COLS.map((_, i) => `$${i + 1}`).join(",")}, $${COMPANY_COLS.length + 1}) returning id`,
       [...vals, JSON.stringify(initialProv(input as unknown as Record<string, unknown>, source))],

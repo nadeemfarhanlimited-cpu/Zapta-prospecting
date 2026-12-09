@@ -1,12 +1,13 @@
 import { q, q1 } from "./db";
 import { decryptSecret } from "./crypto";
 
-export type ProviderId = "apollo" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "anthropic";
+export type ProviderId = "apollo" | "smartprospect" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "anthropic";
 
 export const PROVIDERS: Record<ProviderId, { label: string; kind: string; envKey?: string; description: string; docs: string }> = {
   anthropic: { label: "Claude (Anthropic)", kind: "AI", envKey: "ANTHROPIC_API_KEY", description: "Interprets natural-language ICPs into structured filters.", docs: "https://docs.claude.com" },
   apollo: { label: "Apollo", kind: "Data source", envKey: "APOLLO_API_KEY", description: "Company search, people search, job postings and contact enrichment. People API Search needs a master API key.", docs: "https://docs.apollo.io" },
-  growme: { label: "Growme Organic", kind: "Data source", envKey: "GROWME_API_KEY", description: "No public API documentation was found. Supported today through CSV import of Growme exports; API slot stays 'requires configuration' until Growme provides endpoint docs for your account.", docs: "https://www.growmeorganic.com" },
+  smartprospect: { label: "SmartProspect (Smartlead)", kind: "Data source", description: "Smartlead's lead database. Uses your Smartlead API key — no separate key. Contact search is free; finding a verified email costs 1 SmartProspect credit (only when a valid email is found).", docs: "https://api.smartlead.ai/api-reference/smart-prospect" },
+  growme: { label: "Growme Organic", kind: "Enrichment", envKey: "GROWME_API_KEY", description: "Growme API (myapiconnect.com): company enrichment by domain, company name → domain, and email/phone extraction from websites. Paste the api_key from Growme → API / Webhooks. Use Test to see the live response. CSV import of Growme exports also works.", docs: "https://www.growmeorganic.com" },
   salesnav: { label: "LinkedIn Sales Navigator", kind: "Data source", description: "Disabled. Only an authorized LinkedIn partner integration may be connected — no scraping, cookies or browser automation.", docs: "https://learn.microsoft.com/linkedin/sales/" },
   millionverifier: { label: "MillionVerifier", kind: "Email verification", envKey: "MILLIONVERIFIER_API_KEY", description: "Single-email verification API v3. Results are cached to avoid re-spending credits.", docs: "https://developer.millionverifier.com" },
   smartlead: { label: "Smartlead", kind: "Campaign handoff", envKey: "SMARTLEAD_API_KEY", description: "Lists campaigns and pushes approved leads in batches.", docs: "https://api.smartlead.ai" },
@@ -37,6 +38,12 @@ export async function getSecret(p: ProviderId): Promise<string | null> {
 /** A provider is usable when it has a secret and is not explicitly disabled. */
 export async function providerReady(p: ProviderId): Promise<{ ready: boolean; reason?: string; config: Record<string, unknown> }> {
   if (p === "salesnav") return { ready: false, reason: "No authorized integration method configured", config: {} };
+  if (p === "smartprospect") {
+    const own = await q1<IntegrationRow>("select enabled, config from integrations where provider = 'smartprospect'");
+    if (own && !own.enabled) return { ready: false, reason: "Disabled in Settings > Integrations", config: own.config };
+    const sl = await getSecret("smartlead");
+    return sl ? { ready: true, config: own?.config ?? {} } : { ready: false, reason: "Add your Smartlead API key (SmartProspect uses it)", config: own?.config ?? {} };
+  }
   const row = await q1<IntegrationRow>("select enabled, config, secret_ciphertext from integrations where provider = $1", [p]);
   if (row && !row.enabled && row.secret_ciphertext) return { ready: false, reason: "Disabled in Settings > Integrations", config: row.config };
   const secret = await getSecret(p);

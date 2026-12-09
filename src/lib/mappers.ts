@@ -3,6 +3,7 @@ import {
   jobLevelFromSeniority, seniorityFromTitle,
 } from "./normalize";
 import { classifySubindustry, SUBINDUSTRIES } from "./subindustry";
+import { parseHeadcount } from "./providers/smartprospect-params";
 
 const SUB_CANON = new Map<string, string>([...SUBINDUSTRIES.map((x) => [x.toLowerCase(), x] as [string, string])]);
 const canonicalSubindustry = (v: string) => SUB_CANON.get(v.toLowerCase().trim()) ?? v.toLowerCase().replace(/(^|[\s/&-])([a-z])/g, (_, p, c) => p + c.toUpperCase()).trim();
@@ -11,6 +12,7 @@ export type CompanyInput = {
   name: string | null; normalized_name: string | null; domain: string | null; website: string | null; phone: string | null; linkedin_url: string | null;
   industry: string | null; subindustry: string | null; keywords: string[]; description: string | null; employee_count: number | null;
   hq_city: string | null; hq_state: string | null; hq_country: string | null; apollo_id: string | null;
+  employee_min?: number | null; employee_max?: number | null;
 };
 
 export type ContactInput = {
@@ -153,5 +155,43 @@ export function fromImportRow(row: Record<string, string>, map: Record<string, s
       email: normEmail(g("email")), phone: normPhone(g("phone")), linkedin_url: normLinkedIn(g("linkedin")),
       city: g("city") ?? loc.city, state, country, apollo_id: null, tier: g("tier"),
     },
+  };
+}
+
+// ── SmartProspect ──
+
+/** SmartProspect gives the PERSON's location only — company HQ fields stay empty rather than being guessed. */
+export function companyFromSmartProspect(c: Record<string, unknown>): CompanyInput | null {
+  const co = (c.company ?? {}) as Record<string, unknown>;
+  const name = clean(co.name);
+  const domain = normDomain(co.website);
+  if (!name && !domain) return null;
+  const industry = titleCase(clean(c.industry));
+  const sub = clean(c.subIndustry);
+  const hc = parseHeadcount(c.companyHeadCount);
+  return {
+    name, normalized_name: name ? normCompanyName(name) ?? name.toLowerCase() : null,
+    domain, website: clean(co.website), phone: null, linkedin_url: null,
+    industry, subindustry: classifySubindustry([sub, industry, name]) ?? null,
+    keywords: sub ? [sub] : [], description: null,
+    employee_count: hc.min != null && hc.min === hc.max ? hc.min : null,
+    employee_min: hc.min, employee_max: hc.max,
+    hq_city: null, hq_state: null, hq_country: null, apollo_id: null,
+  };
+}
+
+const SP_LEVEL: Record<string, string> = { "c-level": "c_suite", "vp-level": "vp", "director-level": "director", "manager-level": "manager", owner: "owner", partner: "partner", "senior": "senior", staff: "entry" };
+
+export function contactFromSmartProspect(c: Record<string, unknown>, found?: { email_id?: string } | null): ContactInput {
+  const title = normTitle(c.title);
+  const lvl = clean(c.level)?.toLowerCase() ?? null;
+  const seniority = (lvl && SP_LEVEL[lvl]) ?? seniorityFromTitle(title);
+  return {
+    first_name: normPersonName(c.firstName), last_name: normPersonName(c.lastName), title, seniority,
+    job_level: clean(c.level), // SmartProspect's own level label, exported as-is
+    department: normDepartment(c.department), headline: null, summary: null,
+    email: normEmail(found?.email_id), // only the email returned by find-emails; search-result emails are not trusted
+    phone: null, linkedin_url: normLinkedIn(String(c.linkedin ?? "").replace(/^(?!https?:)/, "https://")),
+    city: clean(c.city), state: normState(c.state), country: normCountry(c.country), apollo_id: null,
   };
 }

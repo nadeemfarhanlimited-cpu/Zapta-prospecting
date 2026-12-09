@@ -5,6 +5,7 @@ import Link from "next/link";
 import { api } from "@/lib/api-client";
 import { coerceFilters, validateForRun, type IcpFilters } from "@/lib/icp/schema";
 import { companySearchParams, peopleSearchPasses, peopleSearchParams } from "@/lib/providers/apollo-params";
+import { spSearchBody } from "@/lib/providers/smartprospect-params";
 import { DEFAULT_OPTIONS, type JobOptions } from "@/lib/pipeline/stages";
 
 type Profile = { id: string; name: string; filters: IcpFilters; version: number };
@@ -33,6 +34,8 @@ function Summary({ f }: { f: IcpFilters }) {
 export default function SearchBuilder({ profiles, initialId, ready }: { profiles: Profile[]; initialId?: string; ready: Ready }) {
   const router = useRouter();
   const [pid, setPid] = useState(initialId ?? profiles[0]?.id ?? "");
+  const [source, setSource] = useState<"apollo" | "smartprospect">(ready.apollo?.ready || !ready.smartprospect?.ready ? "apollo" : "smartprospect");
+  const srcLabel = source === "smartprospect" ? "SmartProspect" : "Apollo";
   const [o, setO] = useState<JobOptions>(DEFAULT_OPTIONS);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
@@ -40,12 +43,13 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
   const f = useMemo(() => (profile ? coerceFilters(profile.filters) : null), [profile]);
   const issues = f ? validateForRun(f) : ["Choose an ICP profile."];
   const num = (k: keyof JobOptions) => (e: React.ChangeEvent<HTMLInputElement>) => setO({ ...o, [k]: Number(e.target.value) });
-  const estCredits = o.max_companies / 100 + (o.enrich_companies ? Math.ceil(o.max_companies * 0.3) : 0) + Math.min(o.max_enrichment_credits, o.max_companies * o.max_contacts_per_company) + (f && f.hiring_signals.state !== "off" ? o.max_companies : 0);
+  const lookups = Math.min(o.max_enrichment_credits, o.max_companies * o.max_contacts_per_company);
+  const estCredits = source === "smartprospect" ? lookups : o.max_companies / 100 + (o.enrich_companies ? Math.ceil(o.max_companies * 0.3) : 0) + lookups + (f && f.hiring_signals.state !== "off" ? o.max_companies : 0);
 
   async function launch() {
     setBusy(true); setErr(null);
     try {
-      const r = await api<{ id: string }>("/api/jobs", { icp_profile_id: pid, name: name || profile?.name, options: o });
+      const r = await api<{ id: string }>("/api/jobs", { icp_profile_id: pid, name: name || profile?.name, options: o, source });
       router.push(`/processing/${r.id}`);
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   }
@@ -60,26 +64,38 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
         {f && <div className="card overflow-hidden"><Summary f={f} /></div>}
         {f && (
           <details className="card p-4 text-sm">
-            <summary className="cursor-pointer font-medium">Provider request preview (Apollo)</summary>
-            <p className="mt-2 text-xs text-slate-500">Only required and excluded criteria are sent to Apollo. Preferred criteria are applied afterwards for ranking. Title and seniority requirements run as separate passes so either can qualify a person.</p>
-            <pre className="mt-2 overflow-auto rounded bg-slate-50 p-3 text-xs">{JSON.stringify({ company_search: companySearchParams(f, 1), people_search: peopleSearchPasses(f).map((pf) => peopleSearchParams(pf, ["<qualified company ids>"], 1)) }, null, 2)}</pre>
+            <summary className="cursor-pointer font-medium">Provider request preview ({srcLabel})</summary>
+            {source === "smartprospect" ? (
+              <p className="mt-2 text-xs text-slate-500">SmartProspect search is free, so it is kept broad (titles, industry, person location). Every result is then checked strictly against all your required and excluded filters before any paid email lookup. Location is checked on each contact, because SmartProspect knows where the person is, not the company HQ.</p>
+            ) : (
+              <p className="mt-2 text-xs text-slate-500">Only required and excluded criteria are sent to Apollo. Preferred criteria are applied afterwards for ranking. Title and seniority requirements run as separate passes so either can qualify a person.</p>
+            )}
+            <pre className="mt-2 overflow-auto rounded bg-slate-50 p-3 text-xs">{JSON.stringify(source === "smartprospect" ? { search_contacts: spSearchBody(f, 100) } : { company_search: companySearchParams(f, 1), people_search: peopleSearchPasses(f).map((pf) => peopleSearchParams(pf, ["<qualified company ids>"], 1)) }, null, 2)}</pre>
           </details>
         )}
       </div>
       <div className="space-y-4">
         <div className="card space-y-3 p-4 text-sm">
           <h3 className="font-semibold">Run settings</h3>
+          <label className="block">Data source
+            <select className="field mt-1" value={source} onChange={(e) => setSource(e.target.value as typeof source)}>
+              <option value="apollo">Apollo{ready.apollo?.ready ? "" : " (not ready)"}</option>
+              <option value="smartprospect">SmartProspect (Smartlead){ready.smartprospect?.ready ? "" : " (not ready)"}</option>
+            </select>
+          </label>
           <label className="block">Job name<input className="field mt-1" value={name} placeholder={profile?.name} onChange={(e) => setName(e.target.value)} /></label>
           <div className="grid grid-cols-2 gap-3">
             <label className="block">Max companies<input className="field mt-1" type="number" min={1} value={o.max_companies} onChange={num("max_companies")} /></label>
             <label className="block">Contacts / company<input className="field mt-1" type="number" min={1} value={o.max_contacts_per_company} onChange={num("max_contacts_per_company")} /></label>
-            <label className="block">Enrichment credit cap<input className="field mt-1" type="number" min={0} value={o.max_enrichment_credits} onChange={num("max_enrichment_credits")} /></label>
+            <label className="block">{source === "smartprospect" ? "Email-lookup cap" : "Enrichment credit cap"}<input className="field mt-1" type="number" min={0} value={o.max_enrichment_credits} onChange={num("max_enrichment_credits")} /></label>
             <label className="block">Re-verify after (days)<input className="field mt-1" type="number" min={1} value={o.verification_ttl_days} onChange={num("verification_ttl_days")} /></label>
           </div>
           <label className="block">Export “Tier” label<input className="field mt-1" value={o.tier_label} placeholder="e.g. Owner Level" onChange={(e) => setO({ ...o, tier_label: e.target.value })} /></label>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={o.enrich_companies} onChange={(e) => setO({ ...o, enrich_companies: e.target.checked })} /> Fill missing company facts via Apollo (credits)</label>
+          {source === "apollo" && <label className="flex items-center gap-2"><input type="checkbox" checked={o.enrich_companies} onChange={(e) => setO({ ...o, enrich_companies: e.target.checked })} /> Fill missing company facts via Apollo (credits)</label>}
           <label className="flex items-center gap-2"><input type="checkbox" checked={o.search_review_companies} onChange={(e) => setO({ ...o, search_review_companies: e.target.checked })} /> Also search people at “unknown” companies</label>
-          <p className="text-xs text-slate-500">Rough Apollo credit ceiling for this run: ~{Math.ceil(estCredits)} (search pages, company enrichment, people enrichment{f?.hiring_signals.state !== "off" ? ", job postings" : ""}).</p>
+          <p className="text-xs text-slate-500">{source === "smartprospect"
+            ? <>SmartProspect: search is free; at most ~{Math.ceil(estCredits)} email lookups, and a credit is charged only when a verified valid email is found.</>
+            : <>Rough Apollo credit ceiling for this run: ~{Math.ceil(estCredits)} (search pages, company enrichment, people enrichment{f?.hiring_signals.state !== "off" ? ", job postings" : ""}).</>}</p>
         </div>
         <div className="card space-y-2 p-4 text-sm">
           <h3 className="font-semibold">Providers</h3>
@@ -89,8 +105,8 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
         </div>
         {issues.length > 0 && <ul className="list-disc space-y-0.5 pl-5 text-xs text-amber-800">{issues.map((i) => <li key={i}>{i}</li>)}</ul>}
         {err && <p className="text-sm text-red-700">{err}</p>}
-        <button className="btn-primary w-full justify-center py-2" disabled={busy || issues.length > 0 || !ready.apollo?.ready} onClick={launch}>{busy ? "Starting…" : "Start extraction job"}</button>
-        {!ready.apollo?.ready && <p className="text-xs text-slate-500">Live discovery needs Apollo. Configure it in <Link className="underline" href="/integrations">Source Integrations</Link>.</p>}
+        <button className="btn-primary w-full justify-center py-2" disabled={busy || issues.length > 0 || !ready[source]?.ready} onClick={launch}>{busy ? "Starting…" : "Start extraction job"}</button>
+        {!ready[source]?.ready && <p className="text-xs text-slate-500">{srcLabel} isn&apos;t ready: {ready[source]?.reason}. Configure it in <Link className="underline" href="/integrations">Source Integrations</Link>.</p>}
       </div>
     </div>
   );

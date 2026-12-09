@@ -18,6 +18,7 @@ export type ExportRecord = {
   usage_status: string; data_source: string; tier?: string | null;
   company_name: string | null; company_domain: string | null; company_phone: string | null; company_industry: string | null;
   company_subindustry: string | null; company_description: string | null; company_employee_count: number | null;
+  company_employee_min?: number | null; company_employee_max?: number | null;
 };
 
 export type ExportOptions = {
@@ -58,7 +59,8 @@ export function toRow(r: ExportRecord, o: ExportOptions = {}): Record<ExportHead
     companyDescription: s(r.company_description),
     Country: exportCountry(r.country),
     Tier: o.tier ? o.tier : s(r.tier), // export-level label wins; otherwise the record's imported tier
-    "Emp_Head-Count": headcountBucket(r.company_employee_count),
+    "Emp_Head-Count": r.company_employee_count != null ? headcountBucket(r.company_employee_count)
+      : r.company_employee_min != null ? `${r.company_employee_min}-${r.company_employee_max ?? "+"}-Emp`.replace("-+-", "+-") : "",
     Status: s(r.usage_status),
     "Data source": sourceLabel(r.data_source),
     State: s(r.state),

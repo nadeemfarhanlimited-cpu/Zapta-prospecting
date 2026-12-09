@@ -8,7 +8,7 @@ type Row = { provider: string; label: string; kind: string; description: string;
 function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => void }) {
   const [secret, setSecret] = useState(""), [perMin, setPerMin] = useState(String(r.config.per_minute ?? ""));
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null), [busy, setBusy] = useState(false);
-  const locked = r.provider === "salesnav" || r.provider === "growme";
+  const locked = r.provider === "salesnav" || r.provider === "smartprospect";
   const save = async (extra: Record<string, unknown> = {}) => {
     setBusy(true); setMsg(null);
     try { await api("/api/integrations", { provider: r.provider, secret: secret || undefined, config: perMin ? { ...r.config, per_minute: Number(perMin) } : undefined, ...extra }); setSecret(""); reload(); setMsg({ ok: true, text: "Saved." }); }
@@ -43,8 +43,8 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
           {r.secret_source === "database" && <button className="btn-danger" disabled={busy} onClick={() => confirm("Remove the stored key?") && save({ clear_secret: true })}>Remove key</button>}
         </div>
       )}
-      {isAdmin && locked && <div className="mt-3 border-t border-slate-100 pt-3"><button className="btn-ghost" disabled={busy} onClick={test}>Check status</button></div>}
-      {msg && <p className={`mt-2 text-sm ${msg.ok ? "text-emerald-700" : "text-red-700"}`}>{msg.text}</p>}
+      {isAdmin && locked && <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3"><button className="btn-ghost" disabled={busy} onClick={test}>{r.provider === "smartprospect" ? "Test connection" : "Check status"}</button>{r.provider === "smartprospect" && <button className="btn-ghost" disabled={busy} onClick={() => save({ enabled: !r.enabled })}>{r.enabled ? "Disable" : "Enable"}</button>}</div>}
+      {msg && <p className={`mt-2 break-all text-sm ${msg.ok ? "text-emerald-700" : "text-red-700"}`}>{msg.text}</p>}
     </div>
   );
 }

@@ -4,12 +4,16 @@ import { testApollo } from "@/lib/providers/apollo";
 import { testMillionVerifier } from "@/lib/providers/millionverifier";
 import { testSmartlead } from "@/lib/providers/smartlead";
 import { interpretIcp } from "@/lib/icp/claude";
+import { testSmartProspect } from "@/lib/providers/smartprospect";
+import { testGrowme } from "@/lib/providers/growme";
 import { audit } from "@/lib/audit";
 
 const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
   apollo: testApollo,
   millionverifier: testMillionVerifier,
   smartlead: testSmartlead,
+  smartprospect: testSmartProspect,
+  growme: testGrowme,
   anthropic: async () => { const f = await interpretIcp("Property management companies in Austin, Texas with 11-200 employees; property managers."); return `Connected. Parsed test ICP (${f.titles.required.length} titles).`; },
 };
 
@@ -18,9 +22,7 @@ export const POST = handler("admin", async (req, user) => {
   const { provider } = (await req.json()) as { provider: ProviderId };
   const t = TESTS[provider];
   if (!t) {
-    const msg = provider === "growme"
-      ? "No public Growme Organic API documentation is available, so there is no live endpoint to test. Use Central Database → Import CSV for Growme exports."
-      : "Sales Navigator has no authorized integration configured.";
+    const msg = "Sales Navigator has no authorized integration configured.";
     await setIntegrationStatus(provider, "not_configured", msg);
     return { ok: false, message: msg };
   }

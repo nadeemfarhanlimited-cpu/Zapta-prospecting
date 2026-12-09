@@ -2,13 +2,15 @@ import { randomUUID } from "crypto";
 import { pool, q, q1, tx } from "../db";
 import { coerceFilters, validateForRun, type IcpFilters } from "../icp/schema";
 import { providerReady } from "../integrations";
-import { companyFromApollo, contactFromApollo, type CompanyInput, type ContactInput } from "../mappers";
+import { companyFromApollo, companyFromSmartProspect, contactFromApollo, contactFromSmartProspect, type CompanyInput, type ContactInput } from "../mappers";
+import * as sp from "../providers/smartprospect";
+import { requiredContactLocations } from "../providers/smartprospect-params";
 import * as apollo from "../providers/apollo";
 import { ProviderError } from "../providers/http";
 import { qualifyCompany, qualifyContact, titleMatches, type Decision } from "../qualify";
 import { suppressionReason, upsertCompany, upsertContact } from "../store";
 import { applyVerification, verifyWithCache } from "../verify";
-import { normCompanyName } from "../normalize";
+import { nameDomainKey, normCompanyName } from "../normalize";
 import { DEFAULT_OPTIONS, STAGES, type JobOptions, type StageKey } from "./stages";
 
 type Job = { id: string; status: string; filters_snapshot: unknown; options: Partial<JobOptions>; providers: string[]; attempts: number };
@@ -20,13 +22,16 @@ type Handler = (ctx: Ctx) => Promise<{ done: boolean; note?: string }>;
 const WORKER_ID = `w-${randomUUID().slice(0, 8)}`;
 
 // ───────────── job lifecycle ─────────────
-export async function createJob(args: { name: string; icpProfileId: string | null; filters: IcpFilters; options: Partial<JobOptions>; userId: string | null }) {
+export type Source = "apollo" | "smartprospect";
+const sourceOf = (job: { providers: string[] }): Source => (job.providers?.[0] === "smartprospect" ? "smartprospect" : "apollo");
+
+export async function createJob(args: { name: string; icpProfileId: string | null; filters: IcpFilters; options: Partial<JobOptions>; userId: string | null; source?: Source }) {
   const issues = validateForRun(args.filters);
   if (issues.length) throw new Error(`Filters are not ready: ${issues.join(" ")}`);
   return tx(async (c) => {
     const r = await c.query(
       `insert into search_jobs(name, icp_profile_id, filters_snapshot, options, providers, created_by) values ($1,$2,$3,$4,$5,$6) returning id`,
-      [args.name, args.icpProfileId, JSON.stringify(args.filters), JSON.stringify({ ...DEFAULT_OPTIONS, ...args.options }), ["apollo"], args.userId],
+      [args.name, args.icpProfileId, JSON.stringify(args.filters), JSON.stringify({ ...DEFAULT_OPTIONS, ...args.options }), [args.source ?? "apollo"], args.userId],
     );
     const id = r.rows[0].id as string;
     for (const [i, s] of STAGES.entries()) await c.query("insert into job_steps(job_id, stage, ordinal) values ($1,$2,$3)", [id, s.key, i + 1]);
@@ -74,13 +79,53 @@ function tally(reasons: string[], into: Record<string, number>) {
 const icpInterpretation: Handler = async ({ job, f }) => {
   const issues = validateForRun(f);
   if (issues.length) throw new ProviderError("icp", 0, issues.join(" "), false);
-  const ready = await providerReady("apollo");
-  if (!ready.ready) throw new ProviderError("apollo", 0, `Apollo is required for live discovery: ${ready.reason}`, false);
+  const src = sourceOf(job);
+  const ready = await providerReady(src);
+  const label = src === "smartprospect" ? "SmartProspect" : "Apollo";
+  if (!ready.ready) throw new ProviderError(src, 0, `${label} is required for live discovery: ${ready.reason}`, false);
   await bump(job.id, "icp_interpretation", { processed: 1, passed: 1 });
-  return { done: true, note: "Filters validated; Apollo connector ready." };
+  return { done: true, note: `Filters validated; ${label} connector ready.` };
 };
 
-const companyDiscovery: Handler = async ({ job, f, o, step }) => {
+/** SmartProspect is people-first: each free search page yields contacts and, through them, their companies. */
+const spDiscovery: Handler = async ({ job, f, o, step }) => {
+  const pageNo = Number(step.cursor.page ?? 1);
+  const companies = Number(step.cursor.companies ?? 0);
+  if (companies >= o.max_companies) return { done: true, note: `Reached company limit (${o.max_companies}).` };
+  const { contacts, scrollId, total } = await sp.spSearch(f, (step.cursor.scroll as string) ?? null, 100);
+  let newCompanies = 0, people = 0, noDomain = 0, overCap = 0, dup = 0;
+  for (const c of contacts) {
+    const company = companyFromSmartProspect(c);
+    if (!company?.domain) { noDomain++; continue; } // email finding needs a company domain
+    await tx(async (cl) => {
+      const existing = (await cl.query("select company_id from job_companies jc join companies co on co.id = jc.company_id where jc.job_id=$1 and co.domain=$2", [job.id, company.domain])).rows[0];
+      if (!existing && companies + newCompanies >= o.max_companies) { overCap++; return; }
+      const { id } = await upsertCompany(cl, company, "smartprospect", { providerRecordId: company.domain!, raw: c.company ?? {}, jobId: job.id });
+      const ins = await cl.query("insert into job_companies(job_id, company_id) values ($1,$2) on conflict do nothing", [job.id, id]);
+      if (ins.rowCount) newCompanies++;
+      const n = Number((await cl.query("select count(*) n from job_people where job_id=$1 and company_id=$2", [job.id, id])).rows[0].n);
+      if (n >= o.max_contacts_per_company) { overCap++; return; }
+      const p = await cl.query(`insert into job_people(job_id, company_id, provider, provider_person_id, raw_search) values ($1,$2,'smartprospect',$3,$4)
+        on conflict (job_id, provider, provider_person_id) do nothing`, [job.id, id, c.id, JSON.stringify(c)]);
+      if (p.rowCount) people++; else dup++;
+    });
+  }
+  const reasons: Record<string, number> = {};
+  if (noDomain) reasons["no company domain (can't find email)"] = noDomain;
+  if (overCap) reasons["over company/contact limits"] = overCap;
+  if (dup) reasons["duplicate in this job"] = dup;
+  await bump(job.id, "company_discovery", { processed: contacts.length, passed: people, rejected: noDomain + overCap + dup, reasons });
+  await saveCursor(job.id, "company_discovery", { page: pageNo + 1, scroll: scrollId, companies: companies + newCompanies, total_entries: total });
+  const done = !contacts.length || !scrollId || pageNo >= 50 || companies + newCompanies >= o.max_companies;
+  return { done, note: done ? `${companies + newCompanies} companies discovered via SmartProspect (${total.toLocaleString()} matching contacts in database).` : undefined };
+};
+
+const companyDiscovery: Handler = async (ctx) => {
+  if (sourceOf(ctx.job) === "smartprospect") return spDiscovery(ctx);
+  return apolloDiscovery(ctx);
+};
+
+const apolloDiscovery: Handler = async ({ job, f, o, step }) => {
   const page = Number(step.cursor.page ?? 1);
   const found = Number(step.cursor.found ?? 0);
   if (found >= o.max_companies) return { done: true, note: `Reached company limit (${o.max_companies}).` };
@@ -110,7 +155,8 @@ const companyQualification: Handler = async ({ job, f, o }) => {
   const batch = await q<{ company_id: string }>("select company_id from job_companies where job_id=$1 and state='discovered' order by company_id limit 50", [job.id]);
   if (!batch.length) return { done: true };
   // Fill missing facts from Apollo org enrichment (credits) so "unknown" is reduced honestly, not assumed.
-  if (o.enrich_companies) {
+  const isSp = sourceOf(job) === "smartprospect";
+  if (o.enrich_companies && (await providerReady("apollo")).ready) {
     const missing = await q<{ domain: string }>(
       "select domain from companies where id = any($1) and domain is not null and (industry is null or employee_count is null or hq_country is null)",
       [batch.map((b) => b.company_id)],
@@ -133,7 +179,7 @@ const companyQualification: Handler = async ({ job, f, o }) => {
   for (const b of batch) {
     const c = await companyFacts(b.company_id);
     if (!c) continue;
-    const d = qualifyCompany({ ...c, keywords: c.keywords ?? [], hiring: null }, noHiring);
+    const d = qualifyCompany({ ...c, keywords: c.keywords ?? [], hiring: null }, noHiring, { hqLocationFromContact: isSp });
     const state = d.decision === "pass" ? "qualified" : d.decision === "review" ? "review" : "rejected";
     if (state === "qualified") passed++; else rejected++;
     if (state !== "qualified") tally(d.reasons, reasons);
@@ -145,6 +191,14 @@ const companyQualification: Handler = async ({ job, f, o }) => {
 
 const hiringSignals: Handler = async ({ job, f, step }) => {
   if (f.hiring_signals.state === "off") return { done: true, note: "Skipped — ICP has no hiring-signal criterion." };
+  if (!(await providerReady("apollo")).ready) {
+    if (f.hiring_signals.state === "required") {
+      const r = await q("update job_companies set state='review', evaluation = coalesce(evaluation,'{}'::jsonb) || '{\"decision\":\"review\"}'::jsonb where job_id=$1 and state='qualified' returning company_id", [job.id]);
+      await bump(job.id, "hiring_signals", { processed: r.length, rejected: r.length, reasons: { "hiring signal unknown (needs Apollo job postings)": r.length } });
+      return { done: true, note: "Hiring signals need Apollo job postings, which aren't available — required criterion is unknown, companies sent to review." };
+    }
+    return { done: true, note: "Hiring signals need Apollo job postings — skipped (preferred only)." };
+  }
   const after = String(step.cursor.after ?? "00000000-0000-0000-0000-000000000000");
   const batch = await q<{ company_id: string; apollo_id: string | null; evaluation: Decision }>(
     `select jc.company_id, c.apollo_id, jc.evaluation from job_companies jc join companies c on c.id = jc.company_id
@@ -175,7 +229,7 @@ const hiringSignals: Handler = async ({ job, f, step }) => {
       }
     }
     const c = await companyFacts(b.company_id);
-    const d = qualifyCompany({ ...c!, keywords: c!.keywords ?? [], hiring: postings }, f);
+    const d = qualifyCompany({ ...c!, keywords: c!.keywords ?? [], hiring: postings }, f, { hqLocationFromContact: sourceOf(job) === "smartprospect" });
     const matched = (postings ?? []).filter((p) => p.title && f.hiring_signals.job_titles.some((t) => titleMatches(t, p.title!, true)));
     let state = d.decision === "pass" ? "qualified" : d.decision === "review" ? "review" : "rejected";
     if (b.evaluation?.decision === "review" && state === "qualified") state = "review"; // earlier unknowns still stand
@@ -190,6 +244,16 @@ const hiringSignals: Handler = async ({ job, f, step }) => {
 
 const decisionMakers: Handler = async ({ job, f, o }) => {
   const states = o.search_review_companies ? ["qualified", "review"] : ["qualified"];
+  if (sourceOf(job) === "smartprospect") {
+    // People came with discovery. Keep those at qualifying companies; the rest never reach (paid) email finding.
+    const keep = await q<{ n: number }>(`select count(*)::int n from job_people jp join job_companies jc on jc.job_id=jp.job_id and jc.company_id=jp.company_id where jp.job_id=$1 and jp.state='found' and jc.state = any($2)`, [job.id, states]);
+    const dropped = await q(`update job_people jp set state='rejected', updated_at=now(),
+        reject_reason = case when jc.state='review' then 'company needs review (criteria unknown)' else 'company did not qualify' end
+      from job_companies jc where jc.job_id=jp.job_id and jc.company_id=jp.company_id and jp.job_id=$1 and jp.state='found' and not (jc.state = any($2)) returning jp.id`, [job.id, states]);
+    await q("update job_companies set state='people_searched' where job_id=$1 and state = any($2)", [job.id, states]);
+    await bump(job.id, "decision_makers", { processed: keep[0].n + dropped.length, passed: keep[0].n, rejected: dropped.length, reasons: dropped.length ? { "company did not qualify / needs review": dropped.length } : {} });
+    return { done: true, note: `${keep[0].n} people at qualifying companies (found during SmartProspect discovery).` };
+  }
   const batch = await q<{ company_id: string; apollo_id: string | null; name: string }>(
     `select jc.company_id, c.apollo_id, c.name from job_companies jc join companies c on c.id = jc.company_id
      where jc.job_id=$1 and jc.state = any($2) order by jc.score desc, jc.company_id limit 25`, [job.id, states]);
@@ -230,7 +294,50 @@ const decisionMakers: Handler = async ({ job, f, o }) => {
   return { done: false };
 };
 
-const contactEnrichment: Handler = async ({ job, o, step }) => {
+const spEnrichment: Handler = async ({ job, o, step }) => {
+  const batch = await q<{ id: string; raw_search: Record<string, unknown>; domain: string | null }>(
+    `select jp.id, jp.raw_search, co.domain from job_people jp left join companies co on co.id = jp.company_id where jp.job_id=$1 and jp.state='found' order by jp.created_at, jp.id limit 10`, [job.id]);
+  if (!batch.length) return { done: true };
+  const reasons: Record<string, number> = {};
+  // Reuse: same person (name + domain) already stored with an email → no lookup, no credit.
+  const todo: typeof batch = [];
+  let reused = 0;
+  for (const b of batch) {
+    const key = nameDomainKey(String(b.raw_search.firstName ?? ""), String(b.raw_search.lastName ?? ""), b.domain);
+    const hit = key ? await q1<{ id: string }>("select id from contacts where name_domain_key=$1 and email_normalized is not null limit 1", [key]) : null;
+    if (hit) { reused++; await q("update job_people set state='stored', contact_id=$2, dedupe_outcome='merged', updated_at=now() where id=$1", [b.id, hit.id]); }
+    else if (!b.raw_search.firstName || !b.raw_search.lastName || !b.domain) { await q("update job_people set state='rejected', reject_reason='missing name or domain for email lookup', updated_at=now() where id=$1", [b.id]); reasons["missing name/domain"] = (reasons["missing name/domain"] ?? 0) + 1; }
+    else todo.push(b);
+  }
+  if (reused) reasons["reused from central database (0 credits)"] = reused;
+  const lookups = Number(step.cursor.lookups ?? 0);
+  if (todo.length && lookups + todo.length > o.max_enrichment_credits) {
+    const r = await q("update job_people set state='rejected', reject_reason='not enriched: job credit budget reached', updated_at=now() where job_id=$1 and state='found' returning id", [job.id]);
+    await bump(job.id, "contact_enrichment", { processed: batch.length, passed: reused, reasons: { ...reasons, "credit budget reached": r.length } });
+    return { done: true, note: `Email-lookup budget (${o.max_enrichment_credits}) reached; ${r.length} people not looked up.` };
+  }
+  let found = 0;
+  if (todo.length) {
+    const { results } = await sp.spFindEmails(todo.map((t) => ({ firstName: String(t.raw_search.firstName), lastName: String(t.raw_search.lastName), companyDomain: t.domain! })));
+    for (const [i, t] of todo.entries()) {
+      const r = results.find((x) => x.firstName === t.raw_search.firstName && x.lastName === t.raw_search.lastName && x.companyDomain === t.domain) ?? results[i];
+      const ok = r && r.status === "Found" && r.email_id;
+      if (ok) { found++; await q("update job_people set state='enriched', raw_enriched=$2, updated_at=now() where id=$1", [t.id, JSON.stringify({ search: t.raw_search, find: r })]); }
+      else {
+        const why = r?.status === "Found" ? `email not usable (${r.verification_status || "unverified"})` : "no email found";
+        reasons[why] = (reasons[why] ?? 0) + 1;
+        await q("update job_people set state='rejected', reject_reason=$2, raw_enriched=$3, updated_at=now() where id=$1", [t.id, why, JSON.stringify({ search: t.raw_search, find: r ?? null })]);
+      }
+    }
+  }
+  await saveCursor(job.id, "contact_enrichment", { lookups: lookups + todo.length });
+  await bump(job.id, "contact_enrichment", { processed: batch.length, passed: found + reused, rejected: batch.length - found - reused, reasons });
+  return { done: false };
+};
+
+const contactEnrichment: Handler = async (ctx) => (sourceOf(ctx.job) === "smartprospect" ? spEnrichment(ctx) : apolloEnrichment(ctx));
+
+const apolloEnrichment: Handler = async ({ job, o, step }) => {
   const batch = await q<{ id: string; provider_person_id: string }>("select id, provider_person_id from job_people where job_id=$1 and state='found' order by created_at, id limit 10", [job.id]);
   if (!batch.length) return { done: true };
   // Reuse: people already in the central database with an email cost no credits.
@@ -269,10 +376,12 @@ const normalization: Handler = async ({ job }) => {
   const batch = await q<{ id: string; raw_enriched: Record<string, unknown> }>("select id, raw_enriched from job_people where job_id=$1 and state='enriched' limit 100", [job.id]);
   if (!batch.length) return { done: true };
   let noEmail = 0;
+  const isSp = sourceOf(job) === "smartprospect";
   for (const b of batch) {
-    const contact = contactFromApollo(b.raw_enriched);
-    const org = (b.raw_enriched.organization ?? null) as Record<string, unknown> | null;
-    const company = org ? companyFromApollo(org) : null;
+    const raw = b.raw_enriched as Record<string, unknown>;
+    const contact = isSp ? contactFromSmartProspect(raw.search as Record<string, unknown>, raw.find as { email_id?: string }) : contactFromApollo(raw);
+    const org = isSp ? null : ((raw.organization ?? null) as Record<string, unknown> | null);
+    const company = isSp ? companyFromSmartProspect(raw.search as Record<string, unknown>) : org ? companyFromApollo(org) : null;
     if (!contact.email) noEmail++;
     await q("update job_people set state='normalized', normalized=$2, updated_at=now() where id=$1", [b.id, JSON.stringify({ contact, company })]);
   }
@@ -289,12 +398,20 @@ const deduplication: Handler = async ({ job }) => {
   for (const b of batch) {
     const res = await tx(async (c) => {
       let companyId = b.company_id;
-      if (b.normalized.company) {
-        const up = await upsertCompany(c, b.normalized.company, "apollo", { providerRecordId: b.normalized.company.apollo_id ?? b.normalized.company.domain ?? b.normalized.company.normalized_name ?? "unknown", raw: (b.raw_enriched as Record<string, unknown>)?.organization ?? {}, jobId: job.id });
+      const src = sourceOf(job);
+      if (b.normalized.company && !(src === "smartprospect" && companyId)) {
+        const up = await upsertCompany(c, b.normalized.company, src, { providerRecordId: b.normalized.company.apollo_id ?? b.normalized.company.domain ?? b.normalized.company.normalized_name ?? "unknown", raw: (b.raw_enriched as Record<string, unknown>)?.organization ?? {}, jobId: job.id });
         companyId = companyId ?? up.id;
       }
       const domain = companyId ? ((await c.query("select domain from companies where id=$1", [companyId])).rows[0]?.domain ?? null) : null;
-      const out = await upsertContact(c, b.normalized.contact, companyId, domain, "apollo", { providerRecordId: b.provider_person_id, raw: b.raw_enriched, jobId: job.id });
+      const out = await upsertContact(c, b.normalized.contact, companyId, domain, src, { providerRecordId: b.provider_person_id, raw: b.raw_enriched, jobId: job.id });
+      // SmartProspect verifies at lookup time — record it as a real verification result so no second provider is charged.
+      const find = src === "smartprospect" ? ((b.raw_enriched as Record<string, unknown>)?.find as { verification_status?: string; email_id?: string } | undefined) : undefined;
+      if (find?.email_id && b.normalized.contact.email) {
+        const vs = String(find.verification_status ?? "").toLowerCase();
+        const result = vs === "valid" ? "valid" : vs.includes("catch") ? "catch_all" : vs === "invalid" ? "invalid" : "unknown";
+        await c.query("insert into email_verifications(email_normalized, provider, result, provider_result, raw) values ($1,'smartprospect',$2,$3,$4)", [b.normalized.contact.email.toLowerCase(), result, find.verification_status ?? null, JSON.stringify(find)]);
+      }
       const state = out.outcome === "duplicate_review" ? "review" : "stored";
       await c.query("update job_people set state=$2, contact_id=$3, dedupe_outcome=$4, company_id=coalesce(company_id,$5), reject_reason=$6, updated_at=now() where id=$1",
         [b.id, state, out.contactId, out.outcome, companyId, out.outcome === "duplicate_review" ? `possible duplicate (${out.matchKey}) — see Data Quality` : null]);
@@ -345,7 +462,10 @@ const emailVerification: Handler = async ({ job, o, step }) => {
   return { done: false };
 };
 
-const qualification: Handler = async ({ job, f }) => {
+const qualification: Handler = async ({ job, f: baseF }) => {
+  // SmartProspect knows where the PERSON is, not the HQ — so the ICP location is enforced on each contact.
+  const locs = sourceOf(job) === "smartprospect" ? requiredContactLocations(baseF) : [];
+  const f: IcpFilters = locs.length ? { ...baseF, contact_locations: { ...baseF.contact_locations, required: [...new Set([...baseF.contact_locations.required, ...locs])] } } : baseF;
   const batch = await q<Record<string, unknown>>(
     `select c.*, jp.id as jp_id, jp.company_id as jp_company_id, co.name as company_name, co.domain as company_domain, coalesce(jc.evaluation->>'decision', 'review') as company_decision
      from job_people jp join contacts c on c.id = jp.contact_id

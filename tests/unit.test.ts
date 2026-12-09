@@ -175,3 +175,35 @@ describe("country/state equivalence", () => {
     expect(companySearchParams(f, 1).organization_locations).toEqual(["Texas, United States"]);
   });
 });
+
+describe("SmartProspect", async () => {
+  const { spSearchBody, parseHeadcount, requiredContactLocations } = await import("@/lib/providers/smartprospect-params");
+  const { companyFromSmartProspect, contactFromSmartProspect } = await import("@/lib/mappers");
+  it("parses headcount ranges", () => {
+    expect(parseHeadcount("25 - 100")).toEqual({ min: 25, max: 100 });
+    expect(parseHeadcount("1K - 10K")).toEqual({ min: 1000, max: 10000 });
+    expect(parseHeadcount("10K+")).toEqual({ min: 10000, max: null });
+    expect(parseHeadcount("")).toEqual({ min: null, max: null });
+  });
+  it("builds a broad free search; seniorities become title keywords", () => {
+    const b = spSearchBody(austin, 100);
+    expect(b.title).toEqual(expect.arrayContaining(["Property Manager", "Director"]));
+    expect(b.country).toEqual(["United States"]);
+    expect(b.city).toEqual(["Austin"]);
+    expect(b.companyIndustry).toEqual(["Property Management"]);
+    expect(requiredContactLocations(austin)).toEqual(["Austin"]);
+  });
+  it("range-aware headcount: inside pass, outside reject, straddle review", () => {
+    const base = { ...company, employee_count: null };
+    expect(qualifyCompany({ ...base, employee_min: 25, employee_max: 100 }, austin, { hqLocationFromContact: true }).decision).toBe("pass");
+    expect(qualifyCompany({ ...base, employee_min: 1000, employee_max: 10000 }, austin, { hqLocationFromContact: true }).decision).toBe("reject");
+    expect(qualifyCompany({ ...base, employee_min: 100, employee_max: 250 }, austin, { hqLocationFromContact: true }).decision).toBe("review");
+  });
+  it("maps SP records without guessing HQ or trusting search emails", () => {
+    const rec = { id: "x", firstName: "JANE", lastName: "doe", title: "regional property manager", level: "Manager-Level", company: { name: "Acme PM", website: "acmepm.com" }, industry: "real estate", subIndustry: "Property Management", companyHeadCount: "25 - 100", country: "United States", state: "TX", city: "Austin", email: "masked@x.com", linkedin: "linkedin.com/in/jane-doe" };
+    expect(companyFromSmartProspect(rec)).toMatchObject({ domain: "acmepm.com", employee_min: 25, employee_max: 100, hq_city: null, subindustry: "Property Management" });
+    const c = contactFromSmartProspect(rec, { email_id: "Jane@AcmePM.com" });
+    expect(c).toMatchObject({ first_name: "Jane", last_name: "Doe", email: "jane@acmepm.com", state: "Texas", seniority: "manager", linkedin_url: "https://www.linkedin.com/in/jane-doe" });
+    expect(contactFromSmartProspect(rec, null).email).toBeNull();
+  });
+});

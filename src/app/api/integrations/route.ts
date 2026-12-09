@@ -12,10 +12,10 @@ export const GET = handler("viewer", async () => {
   return (Object.keys(PROVIDERS) as ProviderId[]).map((p) => {
     const r = rows.get(p);
     const envKey = PROVIDERS[p].envKey;
-    const hasEnv = !!(envKey && process.env[envKey]);
+    const hasEnv = p === "smartprospect" ? !!(rows.get("smartlead")?.secret_ciphertext || process.env.SMARTLEAD_API_KEY) : !!(envKey && process.env[envKey]);
     return {
       provider: p, ...PROVIDERS[p], enabled: p === "salesnav" ? false : r ? r.enabled : hasEnv,
-      has_secret: !!r?.secret_ciphertext || hasEnv, secret_source: r?.secret_ciphertext ? "database" : hasEnv ? "environment" : null,
+      has_secret: !!r?.secret_ciphertext || hasEnv, secret_source: p === "smartprospect" ? (hasEnv ? "Smartlead key" : null) : r?.secret_ciphertext ? "database" : hasEnv ? "environment" : null,
       status: p === "salesnav" ? "disabled" : r?.status ?? (hasEnv ? "configured" : "not_configured"), last_tested_at: r?.last_tested_at ?? null, last_error: r?.last_error ?? null,
       config: r?.config ?? {}, usage7d: u.get(p) ?? { calls: 0, errors: 0, credits: 0 },
     };

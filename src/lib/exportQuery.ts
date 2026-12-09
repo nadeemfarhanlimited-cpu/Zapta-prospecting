@@ -40,7 +40,7 @@ export async function fetchExportRecords(f: ExportFilters): Promise<ExportRecord
     `select c.id as contact_id, c.first_name, c.last_name, c.title, c.job_level, c.email, c.email_normalized, c.phone, c.linkedin_url,
             c.city, c.state, c.country, c.headline, c.summary, c.department, c.usage_status, c.data_source, c.tier,
             co.name as company_name, co.domain as company_domain, co.phone as company_phone, co.industry as company_industry,
-            co.subindustry as company_subindustry, co.description as company_description, co.employee_count as company_employee_count
+            co.subindustry as company_subindustry, co.description as company_description, co.employee_count as company_employee_count, co.employee_min as company_employee_min, co.employee_max as company_employee_max
      from contacts c left join companies co on co.id = c.company_id
      ${where}
      order by c.created_at, c.id

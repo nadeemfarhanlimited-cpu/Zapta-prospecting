@@ -59,7 +59,7 @@ function stubFetch() {
 
 beforeAll(() => {
   psql(`drop database if exists ${DB}`); psql(`create database ${DB}`);
-  execSync(`psql -h /tmp/pg -p 5433 -U postgres -d ${DB} -q -v ON_ERROR_STOP=1 -f /tmp/pg/auth_stub.sql -f supabase/migrations/0001_init.sql`, { stdio: "pipe" });
+  execSync(`psql -h /tmp/pg -p 5433 -U postgres -d ${DB} -q -v ON_ERROR_STOP=1 -f /tmp/pg/auth_stub.sql -f supabase/migrations/0001_init.sql -f supabase/migrations/0002_smartprospect.sql`, { stdio: "pipe" });
   stubFetch();
 });
 afterAll(async () => { const { pool } = await import("@/lib/db"); await pool().end(); });

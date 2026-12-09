@@ -8,7 +8,7 @@ export default async function Page({ searchParams }: { searchParams: Promise<{ p
   const { profile } = await searchParams;
   const profiles = await q<{ id: string; name: string; filters: IcpFilters; version: number }>("select id, name, filters, version from icp_profiles order by updated_at desc limit 200");
   const ready: Record<string, { ready: boolean; reason?: string }> = {};
-  for (const p of ["apollo", "millionverifier", "smartlead"] as const) { const r = await providerReady(p); ready[p] = { ready: r.ready, reason: r.reason }; }
+  for (const p of ["apollo", "smartprospect", "millionverifier", "smartlead"] as const) { const r = await providerReady(p); ready[p] = { ready: r.ready, reason: r.reason }; }
   return (
     <>
       <PageHeader title="Search Builder" subtitle="Review the ICP, set limits and credit budget, and launch an extraction job." />
