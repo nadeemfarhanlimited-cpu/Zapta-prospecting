@@ -1,12 +1,14 @@
 // Pure ICP → Apollo parameter mapping (safe to import in client components).
 import type { IcpFilters } from "../icp/schema";
+import { normState } from "../normalize";
 
 /** Location strings Apollo accepts, built only from REQUIRED location filters. */
 export function apolloLocations(f: IcpFilters): string[] {
-  const country = f.countries.required.length === 1 ? f.countries.required[0] : null;
-  const state = f.states.required.length === 1 ? f.states.required[0] : null;
+  const c0 = f.countries.required.length === 1 ? f.countries.required[0] : null;
+  const country = c0 && /^(usa|us|united states( of america)?)$/i.test(c0.trim()) ? "United States" : c0;
+  const state = f.states.required.length === 1 ? normState(f.states.required[0]) : null;
   if (f.cities.required.length) return f.cities.required.map((c) => [c, state, country].filter(Boolean).join(", "));
-  if (f.states.required.length) return f.states.required.map((s) => [s, country].filter(Boolean).join(", "));
+  if (f.states.required.length) return f.states.required.map((s) => [normState(s) ?? s, country].filter(Boolean).join(", "));
   return f.countries.required;
 }
 

@@ -1,5 +1,5 @@
 import type { IcpFilters, Tri } from "./icp/schema";
-import { seniorityFromTitle } from "./normalize";
+import { normCountry, normState, seniorityFromTitle } from "./normalize";
 
 export type Outcome = "pass" | "fail" | "unknown" | "excluded" | "preferred_match" | "preferred_miss";
 export type CriterionResult = { criterion: string; outcome: Outcome; detail?: string };
@@ -46,6 +46,9 @@ function evalTri(name: string, tri: Tri, value: string | null, match: (term: str
 }
 
 const eqi = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+// "United States of America" = "USA" = "United States"; "TX" = "Texas"
+const sameCountry = (a: string, b: string) => eqi(normCountry(a) ?? a, normCountry(b) ?? b);
+const sameState = (a: string, b: string) => eqi(normState(a) ?? a, normState(b) ?? b);
 
 function decide(criteria: CriterionResult[], score: number): Decision {
   const reasons = criteria.filter((c) => c.outcome === "fail" || c.outcome === "excluded").map((c) => `${c.criterion}: ${c.detail ?? c.outcome}`);
@@ -83,8 +86,8 @@ export function qualifyCompany(c: CompanyFacts, f: IcpFilters): Decision {
     if (hit) out.push({ criterion: "company type", outcome: "excluded", detail: `looks like "${hit}"` });
   }
 
-  score += evalTri("HQ country", f.countries, c.hq_country, eqi, out);
-  score += evalTri("HQ state", f.states, c.hq_state, eqi, out);
+  score += evalTri("HQ country", f.countries, c.hq_country, sameCountry, out);
+  score += evalTri("HQ state", f.states, c.hq_state, sameState, out);
   score += evalTri("HQ city", f.cities, c.hq_city, eqi, out);
 
   const { min, max, state } = f.employee_range;

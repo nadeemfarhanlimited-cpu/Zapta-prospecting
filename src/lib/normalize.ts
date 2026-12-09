@@ -97,7 +97,7 @@ export function normState(v: unknown): string | null {
 }
 
 const COUNTRY_ALIASES: Record<string, string> = {
-  "united states": "United States", "united states of america": "United States", usa: "United States", us: "United States", "u.s.": "United States", "u.s.a.": "United States", america: "United States",
+  "united states": "United States", "united states of america": "United States", "united states of america (usa)": "United States", "us of america": "United States", usa: "United States", us: "United States", "u.s.": "United States", "u.s.a.": "United States", america: "United States",
   canada: "Canada", ca: "Canada", "united kingdom": "United Kingdom", uk: "United Kingdom", "great britain": "United Kingdom", england: "United Kingdom", australia: "Australia", au: "Australia",
 };
 export function normCountry(v: unknown): string | null {

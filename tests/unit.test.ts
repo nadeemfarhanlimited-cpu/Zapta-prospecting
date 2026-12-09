@@ -167,3 +167,11 @@ describe("CSV export", () => {
     expect(line).not.toMatch(/No data found|NA/);
   });
 });
+
+describe("country/state equivalence", () => {
+  it("treats United States Of America as United States", () => {
+    const f = coerceFilters({ industries: { required: ["Property Management"] }, countries: { required: ["United States Of America"] }, states: { required: ["TX"] }, titles: { required: ["CEO"] } });
+    expect(qualifyCompany({ ...company, employee_count: 45 }, f).decision).toBe("pass");
+    expect(companySearchParams(f, 1).organization_locations).toEqual(["Texas, United States"]);
+  });
+});
