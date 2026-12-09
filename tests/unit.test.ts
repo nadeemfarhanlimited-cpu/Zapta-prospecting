@@ -1,0 +1,169 @@
+import { describe, expect, it } from "vitest";
+import { normDomain, normEmail, normLinkedIn, normPhone, normState, normCountry, headcountBucket, clean, normCompanyName, normTitle, jobLevelFromSeniority } from "@/lib/normalize";
+import { qualifyCompany, qualifyContact, termMatches } from "@/lib/qualify";
+import { blankFilters, coerceFilters, validateForRun } from "@/lib/icp/schema";
+import { diffFilters } from "@/lib/icp/diff";
+import { buildCsv, EXPORT_HEADERS, type ExportRecord } from "@/lib/csv/export";
+import { companySearchParams, peopleSearchPasses } from "@/lib/providers/apollo";
+import { classifySubindustry } from "@/lib/subindustry";
+import { employeesFromText, fromImportRow, headerMap } from "@/lib/mappers";
+import { mergeFields } from "@/lib/store";
+
+describe("normalize", () => {
+  it("cleans placeholders", () => {
+    for (const v of ["NA ", "No data found", "--", "<br>", "  "]) expect(clean(v)).toBeNull();
+    expect(clean("  Real   Estate ")).toBe("Real Estate");
+  });
+  it("emails/domains", () => {
+    expect(normEmail(" John@Lennar.COM ")).toBe("john@lennar.com");
+    expect(normEmail("not-an-email")).toBeNull();
+    expect(normDomain("https://www.Appealally.com/about")).toBe("appealally.com");
+    expect(normDomain("https://beacons.ai/sublema")).toBeNull();
+    expect(normDomain("NA ")).toBeNull();
+  });
+  it("linkedin", () => {
+    expect(normLinkedIn("linkedin.com/in/Clayton-Feustel/")).toBe("https://www.linkedin.com/in/clayton-feustel");
+    expect(normLinkedIn("https://www.linkedin.com/in/ACwAAAcPttABTwSe46e53u5vbgjOllzAfT9IEag")).toBe("https://www.linkedin.com/in/ACwAAAcPttABTwSe46e53u5vbgjOllzAfT9IEag");
+  });
+  it("phones", () => {
+    expect(normPhone("18189535300")).toBe("(818) 953-5300");
+    expect(normPhone("(212) 652-6400")).toBe("(212) 652-6400");
+    expect(normPhone("1.23E+10")).toBeNull();
+    expect(normPhone("+1 512-327-3070 ext 12")).toBe("(512) 327-3070 x12");
+  });
+  it("locations", () => {
+    expect(normState("TX")).toBe("Texas");
+    expect(normState("Idaho-")).toBe("Idaho");
+    expect(normCountry("USA")).toBe("United States");
+  });
+  it("misc", () => {
+    expect(headcountBucket(35)).toBe("11-50-Emp");
+    expect(headcountBucket(null)).toBe("");
+    expect(normCompanyName("Lennar Corporation, Inc.")).toBe("lennar");
+    expect(normTitle("REGIONAL PROPERTY MANAGER")).toBe("Regional Property Manager");
+    expect(jobLevelFromSeniority("c_suite")).toBe("Chief X Officer (CxO)");
+  });
+});
+
+const austin = coerceFilters({
+  industries: { required: ["Property Management"] },
+  company_keywords: { required: ["property management"] },
+  countries: { required: ["United States"] }, states: { required: ["Texas"] }, cities: { required: ["Austin"] },
+  employee_range: { min: 11, max: 200, state: "required" },
+  titles: { required: ["Property Manager", "Regional Property Manager"], excluded: ["Assistant"] },
+  seniorities: { required: ["director"] },
+  hiring_signals: { job_titles: ["Property Manager"], state: "preferred" },
+  excluded_company_types: ["recruitment agency"],
+});
+
+describe("ICP filters", () => {
+  it("validates", () => {
+    expect(validateForRun(blankFilters()).length).toBeGreaterThan(0);
+    expect(validateForRun(austin)).toEqual([]);
+  });
+  it("coerces partial Claude output and dedupes", () => {
+    const f = coerceFilters({ titles: { required: ["CEO", "ceo", " CEO "] } });
+    expect(f.titles.required).toEqual(["CEO"]);
+    expect(f.email_policy.allowed_statuses).toEqual(["valid"]);
+  });
+  it("diffs", () => {
+    const b = structuredClone(austin);
+    b.employee_range.min = 50; b.employee_range.max = 500;
+    b.excluded_company_types.push("staffing");
+    const d = diffFilters(austin, b);
+    expect(d).toContainEqual({ path: "employee_range.min", kind: "changed", before: 11, after: 50 });
+    expect(d).toContainEqual({ path: "excluded_company_types", kind: "added", after: "staffing" });
+  });
+  it("maps to Apollo params without sending preferred criteria", () => {
+    const p = companySearchParams(austin, 1);
+    expect(p.organization_locations).toEqual(["Austin, Texas, United States"]);
+    expect(p.organization_num_employees_ranges).toEqual(["11,200"]);
+    expect(p.q_organization_job_titles).toBeUndefined(); // hiring only preferred
+    expect(p.q_not_organization_keyword_tags).toContain("recruitment agency");
+    expect(peopleSearchPasses(austin)).toHaveLength(2); // titles OR seniority
+  });
+});
+
+const company = { name: "Acme Property Management", industry: "Real Estate", subindustry: "Property Management", keywords: ["property management", "multifamily"], description: null, employee_count: 45, hq_city: "Austin", hq_state: "Texas", hq_country: "United States", hiring: null };
+
+describe("qualification (4-state)", () => {
+  it("passes a matching company", () => expect(qualifyCompany(company, austin).decision).toBe("pass"));
+  it("rejects out-of-range headcount", () => {
+    const d = qualifyCompany({ ...company, employee_count: 900 }, austin);
+    expect(d.decision).toBe("reject");
+    expect(d.reasons[0]).toMatch(/employees/);
+  });
+  it("sends unknown headcount to review — never silently passes", () => {
+    expect(qualifyCompany({ ...company, employee_count: null }, austin).decision).toBe("review");
+  });
+  it("excludes company types", () => {
+    expect(qualifyCompany({ ...company, name: "Austin Recruiting Agencies", keywords: ["property management", "recruiting agency"] }, austin).decision).toBe("reject");
+  });
+  it("hiring preferred adds score", () => {
+    const d = qualifyCompany({ ...company, hiring: [{ title: "Senior Property Manager", posted_at: new Date().toISOString(), is_active: true }] }, austin);
+    expect(d.decision).toBe("pass"); expect(d.score).toBeGreaterThanOrEqual(2);
+  });
+  const contact = { title: "Regional Property Manager", seniority: "manager", department: "Operations", city: "Austin", state: "Texas", country: "United States", fields: { email: "a@acme.com" }, email_status: "valid", suppressed: null, company_decision: "pass" as const };
+  it("contact passes", () => expect(qualifyContact(contact, austin).decision).toBe("pass"));
+  it("seniority path passes (title OR seniority)", () => expect(qualifyContact({ ...contact, title: "Director of Operations", seniority: "director" }, austin).decision).toBe("pass"));
+  it("excluded title rejects", () => expect(qualifyContact({ ...contact, title: "Assistant Property Manager" }, austin).decision).toBe("reject"));
+  it("unverified email → review", () => expect(qualifyContact({ ...contact, email_status: "unverified" }, austin).decision).toBe("review"));
+  it("invalid email → reject", () => expect(qualifyContact({ ...contact, email_status: "invalid" }, austin).decision).toBe("reject"));
+  it("missing email → reject", () => expect(qualifyContact({ ...contact, fields: { email: null } }, austin).decision).toBe("reject"));
+  it("suppressed → reject", () => expect(qualifyContact({ ...contact, suppressed: "suppressed domain acme.com" }, austin).decision).toBe("reject"));
+  it("stems", () => expect(termMatches("recruitment agency", "Recruiting Agencies Inc")).toBe(true));
+});
+
+describe("subindustry + import mapping", () => {
+  it("classifies only on evidence", () => {
+    expect(classifySubindustry(["Real Estate", "property management, leasing"])).toBe("Property Management");
+    expect(classifySubindustry(["Software"])).toBeNull();
+  });
+  it("employees from text", () => {
+    expect(employeesFromText("11-50-Emp")).toBe(31);
+    expect(employeesFromText("Tier 1")).toBeNull();
+  });
+  it("maps template-format rows (historical file)", () => {
+    const headers = [...EXPORT_HEADERS];
+    const m = headerMap(headers);
+    expect(m.linkedin).toBe("lInked in"); expect(m.company_phone).toBe("Company Contact"); expect(m.phone).toBe("Contact");
+    const row = Object.fromEntries(headers.map((h) => [h, ""])) as Record<string, string>;
+    Object.assign(row, { "First Name": "Brad", "Last Name": "Korb", Title: "Real Estate Broker/Owner", Email: "brad@bradkorb.com", Website: "bradkorb.com", Company: "The Brad Korb Real Estate Group", Contact: "18189535300", Location: "Burbank, California, United States", Industry: "Real Estate", "Real Estate Subindustry": "Brokerage", companyDescription: "Sales", "Emp_Head-Count": "11-50-Emp", Country: "USA", State: "California" });
+    const { contact, company } = fromImportRow(row, m);
+    expect(contact).toMatchObject({ first_name: "Brad", email: "brad@bradkorb.com", phone: "(818) 953-5300", city: "Burbank", state: "California", country: "United States", seniority: "owner" });
+    expect(company).toMatchObject({ domain: "bradkorb.com", subindustry: "Brokerage", description: null, employee_count: 31 });
+  });
+});
+
+describe("merge policy", () => {
+  it("fills blanks, never overwrites with empty, respects source rank", () => {
+    const existing = { title: "CEO", phone: null, headline: "Founder" };
+    const prov = { title: { source: "apollo", at: "" }, headline: { source: "import", at: "" } };
+    const { updates } = mergeFields(existing, { title: "Owner", phone: "(512) 111-2222", headline: "Founder & CEO" }, prov, "growme");
+    expect(updates).toEqual({ phone: "(512) 111-2222", headline: "Founder & CEO" }); // growme(60) > import(50), < apollo(80)
+  });
+});
+
+describe("CSV export", () => {
+  const rec: ExportRecord = {
+    contact_id: "1", first_name: "Jane", last_name: "O'Neil, Jr", title: "=HYPERLINK(evil)", job_level: "Director", email: "jane@acme.com", email_normalized: "jane@acme.com",
+    phone: "+44 20 7946 0958", linkedin_url: "https://www.linkedin.com/in/jane", city: "Austin", state: "Texas", country: "United States", headline: 'Says "hi"', summary: null,
+    department: "Operations", usage_status: "Unused", data_source: "apollo", company_name: "Acme PM", company_domain: "acme.com", company_phone: "(512) 555-0100",
+    company_industry: "Real Estate", company_subindustry: "Property Management", company_description: "Line1\nLine2", company_employee_count: 45,
+  };
+  it("has the exact 23 headers in order", () => {
+    const { csv } = buildCsv([rec]);
+    const first = csv.replace(/^﻿/, "").split("\r\n")[0];
+    expect(first).toBe("First Name,Last Name,Title,jobLevel,Email,Website,Company,Contact,Company Contact,lInked in,Location,Industry,Real Estate Subindustry,summary,headline,department,companyDescription,Country,Tier,Emp_Head-Count,Status,Data source,State");
+    expect(EXPORT_HEADERS).toHaveLength(23);
+  });
+  it("quotes, neutralizes formulas, dedupes, leaves unknowns blank", () => {
+    const { csv, rows, duplicatesRemoved } = buildCsv([rec, rec], { tier: "Owner Level" });
+    expect(rows).toBe(1); expect(duplicatesRemoved).toBe(1);
+    const line = csv.split("\r\n")[1];
+    expect(line).toContain(`"O'Neil, Jr"`); expect(line).toContain("'=HYPERLINK(evil)"); expect(line).toContain(`"Says ""hi"""`);
+    expect(line).toContain("+44 20 7946 0958"); expect(line).toContain("Line1 Line2"); expect(line).toContain("Austin, Texas, United States");
+    expect(line).toContain(",USA,Owner Level,11-50-Emp,Unused,Apollo,Texas");
+    expect(line).not.toMatch(/No data found|NA/);
+  });
+});

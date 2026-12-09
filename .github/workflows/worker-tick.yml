@@ -1,0 +1,11 @@
+# Optional: drives the job worker every 5 minutes if you are not on Vercel Pro (per-minute cron)
+# and not running scripts/worker.ts. Add repository secrets APP_URL and CRON_SECRET.
+name: worker-tick
+on:
+  schedule: [{ cron: "*/5 * * * *" }]
+  workflow_dispatch: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -fsS -m 310 -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" "${{ secrets.APP_URL }}/api/worker/tick"
