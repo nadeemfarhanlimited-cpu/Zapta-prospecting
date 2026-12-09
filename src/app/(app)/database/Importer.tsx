@@ -46,7 +46,10 @@ export default function Importer() {
     <div className="space-y-3 p-4 text-sm">
       <p className="text-slate-600">Load historical lists (e.g. your verified/unused files) or Growme Organic exports into the central database so future jobs deduplicate against them. Files in the 23-column template format are recognised automatically.</p>
       <div className="flex flex-wrap items-center gap-2">
-        <input type="file" accept=".csv,text/csv" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        <label className="btn-ghost cursor-pointer">
+          {file ? `📄 ${file.name}` : "Choose CSV file…"}
+          <input type="file" accept=".csv,text/csv" className="hidden" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
+        </label>
         <select className="field w-56" value={source} onChange={(e) => setSource(e.target.value)}>
           <option value="import">Historical list (keeps file’s Data source)</option><option value="growme">Growme Organic export</option>
         </select>
@@ -58,7 +61,7 @@ export default function Importer() {
           {!map.email && !map.linkedin && <div className="mt-2 text-red-700">No Email or LinkedIn column found — cannot import.</div>}
         </div>
       )}
-      <button className="btn-primary" disabled={busy || !rows.length || (!map.email && !map.linkedin)} onClick={start}>{busy ? `Importing… ${progress.toLocaleString()}/${rows.length.toLocaleString()}` : "Import"}</button>
+      <button className="btn-primary" disabled={busy || !rows.length || (!map.email && !map.linkedin)} onClick={start}>{busy ? `Importing… ${progress.toLocaleString()}/${rows.length.toLocaleString()}` : rows.length ? `Import ${rows.length.toLocaleString()} rows` : "Import (choose a file first)"}</button>
       {rows.length > 0 && <div className="h-1.5 rounded bg-slate-100"><div className="h-1.5 rounded bg-[var(--color-accent)]" style={{ width: `${(progress / rows.length) * 100}%` }} /></div>}
       {stats && <p className="text-slate-700">New {stats.new.toLocaleString()} · merged {stats.merged.toLocaleString()} · to duplicate review {stats.duplicate_review.toLocaleString()} · skipped (no email/LinkedIn) {stats.skipped.toLocaleString()} · errors {stats.errors}</p>}
       {errs.length > 0 && <ul className="text-xs text-red-700">{errs.map((e) => <li key={e}>{e}</li>)}</ul>}
