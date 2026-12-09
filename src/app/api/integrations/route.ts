@@ -29,9 +29,10 @@ export const POST = handler("admin", async (req, user) => {
   const cipher = secret ? encryptSecret(String(secret).trim()) : null;
   await q(
     `insert into integrations(provider, enabled, config, secret_ciphertext, status, updated_by, updated_at) values ($1, coalesce($2::boolean, true), coalesce($3::jsonb, '{}'::jsonb), $4, $5, $6, now())
-     on conflict (provider) do update set enabled = coalesce($2::boolean, integrations.enabled), config = coalesce($3::jsonb, integrations.config),
-       secret_ciphertext = case when $7::boolean then null when $4 is not null then $4 else integrations.secret_ciphertext end,
-       status = case when $7::boolean then 'not_configured' when $4 is not null then 'configured' when $2::boolean = false then 'disabled' else integrations.status end,
+     on conflict (provider) do update set enabled = coalesce($2::boolean, case when $4::text is not null then true else integrations.enabled end), config = coalesce($3::jsonb, integrations.config),
+       secret_ciphertext = case when $7::boolean then null when $4::text is not null then $4::text else integrations.secret_ciphertext end,
+       status = case when $7::boolean then 'not_configured' when $4::text is not null then 'configured' when $2::boolean = false then 'disabled' else integrations.status end,
+       last_error = case when $4::text is not null or $2::boolean is not null then null else integrations.last_error end,
        updated_by = $6, updated_at = now()`,
     [provider, enabled ?? null, config ? JSON.stringify(config) : null, cipher, cipher ? "configured" : "not_configured", user.id, !!clear_secret],
   );

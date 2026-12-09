@@ -54,7 +54,7 @@ export async function providerReady(p: ProviderId): Promise<{ ready: boolean; re
 
 export async function setIntegrationStatus(p: ProviderId, status: string, error: string | null) {
   await q(
-    `insert into integrations(provider, status, last_error, last_tested_at) values ($1,$2,$3,now())
+    `insert into integrations(provider, enabled, status, last_error, last_tested_at) values ($1,true,$2,$3,now())
      on conflict (provider) do update set status = excluded.status, last_error = excluded.last_error, last_tested_at = now()`,
     [p, status, error],
   );
