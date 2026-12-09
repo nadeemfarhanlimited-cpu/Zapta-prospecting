@@ -7,8 +7,9 @@ import { coerceFilters, validateForRun, type IcpFilters } from "@/lib/icp/schema
 import { companySearchParams, peopleSearchPasses, peopleSearchParams } from "@/lib/providers/apollo-params";
 import { spSearchBody } from "@/lib/providers/smartprospect-params";
 import { DEFAULT_OPTIONS, type JobOptions } from "@/lib/pipeline/stages";
+import { UNSUPPORTED_REQUIRED } from "@/lib/explain";
 
-type Profile = { id: string; name: string; filters: IcpFilters; version: number };
+type Profile = { id: string; name: string; raw_text?: string; filters: IcpFilters; version: number };
 type Ready = Record<string, { ready: boolean; reason?: string }>;
 
 function Summary({ f }: { f: IcpFilters }) {
@@ -49,6 +50,17 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
   const profile = profiles.find((p) => p.id === pid);
   const f = useMemo(() => (profile ? coerceFilters(profile.filters) : null), [profile]);
   const issues = f ? validateForRun(f) : ["Choose an ICP profile."];
+  const badFields = f ? f.required_fields.filter((x) => UNSUPPORTED_REQUIRED[source]?.[x]) : [];
+  const [fixing, setFixing] = useState(false);
+  async function fixRequired() {
+    if (!profile || !f) return;
+    setFixing(true); setErr(null);
+    try {
+      await api("/api/icp/profiles", { id: profile.id, name: profile.name, raw_text: profile.raw_text ?? "", filters: { ...f, required_fields: f.required_fields.filter((x) => !badFields.includes(x)) }, instruction: `Removed ${badFields.join(", ")} from required fields (not provided by ${srcLabel})` });
+      router.refresh();
+    } catch (e) { setErr((e as Error).message); }
+    setFixing(false);
+  }
   const num = (k: keyof JobOptions) => (e: React.ChangeEvent<HTMLInputElement>) => setO({ ...o, [k]: Number(e.target.value) });
   const lookups = Math.min(o.max_enrichment_credits, o.max_companies * o.max_contacts_per_company);
   const estCredits = source === "smartprospect" ? lookups : o.max_companies / 100 + (o.enrich_companies ? Math.ceil(o.max_companies * 0.3) : 0) + lookups + (f && f.hiring_signals.state !== "off" ? o.max_companies : 0);
@@ -68,6 +80,13 @@ export default function SearchBuilder({ profiles, initialId, ready }: { profiles
           <select className="field" value={pid} onChange={(e) => setPid(e.target.value)}>{profiles.map((p) => <option key={p.id} value={p.id}>{p.name} (v{p.version})</option>)}</select>
           <Link className="btn-ghost shrink-0" href={`/icp?id=${pid}`}>Edit filters</Link>
         </div>
+        {badFields.length > 0 && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+            <div className="font-semibold">Heads up — this ICP will reject almost every contact</div>
+            <ul className="mt-1 list-disc pl-5">{badFields.map((x) => <li key={x}><b>{x}</b> is required, but {UNSUPPORTED_REQUIRED[source][x].replace(/^\w+ /, (w) => w.toLowerCase())}.</li>)}</ul>
+            <button className="btn-primary mt-3" disabled={fixing} onClick={fixRequired}>{fixing ? "Fixing…" : `Fix it: stop requiring ${badFields.join(" & ")}`}</button>
+          </div>
+        )}
         {f && <div className="card overflow-hidden"><Summary f={f} /></div>}
         {f && source === "smartprospect" && (
           <div className="card p-4 text-sm">

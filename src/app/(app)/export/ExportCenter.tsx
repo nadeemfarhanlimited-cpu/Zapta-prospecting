@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "@/lib/api-client";
 
-type Preview = { total: number; headers: string[]; rows: Record<string, string>[] };
+type Preview = { total: number; headers: string[]; rows: Record<string, string>[]; hidden?: { all: number; byFilter: { filter: string; label: string; count: number }[] } | null };
 type Job = { id: string; name: string };
 
 const KNOWN_SOURCES: [string, string][] = [["apollo", "Apollo"], ["smartprospect", "SmartProspect"], ["growme", "Growme Organic"], ["import", "Import"]];
@@ -10,7 +10,7 @@ const KNOWN_SOURCES: [string, string][] = [["apollo", "Apollo"], ["smartprospect
 export default function ExportCenter({ jobs, initial, sources = [] }: { jobs: Job[]; initial: Record<string, string>; sources?: string[] }) {
   const sourceOptions: [string, string][] = [["", "Any"], ...KNOWN_SOURCES, ...sources.filter((x) => !KNOWN_SOURCES.some(([k]) => k === x)).map((x) => [x, x] as [string, string])];
   const [f, setF] = useState({
-    job_id: initial.job_id ?? "", qualified_only: initial.qualified_only ?? "1", review_status: initial.review_status ?? "", email_status: initial.email_status ?? "valid",
+    job_id: initial.job_id ?? "", qualified_only: initial.qualified_only ?? "0", review_status: initial.review_status ?? "", email_status: initial.email_status ?? "",
     usage_status: initial.usage_status ?? "Unused", data_source: initial.data_source ?? "", state: initial.state ?? "", search: initial.search ?? "",
     tier: initial.tier ?? "", filename: "", bom: "1",
   });
@@ -27,7 +27,7 @@ export default function ExportCenter({ jobs, initial, sources = [] }: { jobs: Jo
     <div className="space-y-4">
       <div className="card grid grid-cols-2 gap-3 p-4 md:grid-cols-4 xl:grid-cols-6">
         {sel("job_id", [["", "All jobs / whole database"], ...jobs.map((j) => [j.id, j.name] as [string, string])], "Job")}
-        {sel("qualified_only", [["1", "ICP-qualified only"], ["0", "Include unqualified & imported"]], "Qualification")}
+        {sel("qualified_only", [["0", "All saved contacts"], ["1", "Only ICP-qualified"]], "Qualification")}
         {sel("review_status", [["", "Any"], ["approved", "Approved"], ["pending", "Pending"], ["approved,pending", "Approved or pending"]], "Review status")}
         {sel("email_status", [["", "Any"], ["valid", "Valid"], ["valid,catch_all", "Valid + catch-all"], ["unverified", "Unverified"]], "Email status")}
         {sel("usage_status", [["", "Any"], ["Unused", "Unused"], ["Used", "Used"]], "Status")}
@@ -43,6 +43,18 @@ export default function ExportCenter({ jobs, initial, sources = [] }: { jobs: Jo
         <a className={`btn-primary ${!p?.total ? "pointer-events-none opacity-50" : ""}`} href={`/api/export?${qs}`}>Download CSV</a>
       </div>
       {err && <p className="text-sm text-red-700">{err}</p>}
+      {p?.hidden && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
+          <div className="font-semibold">{p.hidden.all.toLocaleString()} contact{p.hidden.all === 1 ? " is" : "s are"} saved{f.job_id ? " for this job" : ""}, but your filters hide all of them.</div>
+          <ul className="mt-1 space-y-1">
+            {p.hidden.byFilter.map((h) => (
+              <li key={h.filter}>{h.count.toLocaleString()} hidden because they&apos;re {h.label}.{" "}
+                <button className="underline" onClick={() => setF({ ...f, [h.filter]: h.filter === "qualified_only" ? "0" : "" })}>Show them</button></li>
+            ))}
+          </ul>
+          <button className="btn-primary mt-3" onClick={() => setF({ ...f, qualified_only: "0", email_status: "", usage_status: "", review_status: "", data_source: "", state: "" })}>Show all {p.hidden.all.toLocaleString()}</button>
+        </div>
+      )}
       {p && (
         <div className="card overflow-auto">
           <table className="min-w-max">

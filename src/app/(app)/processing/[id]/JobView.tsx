@@ -4,9 +4,10 @@ import Link from "next/link";
 import { api } from "@/lib/api-client";
 import { STAGES } from "@/lib/pipeline/stages";
 import { Badge } from "@/components/ui";
+import JobSummary from "./JobSummary";
 
 type Step = { stage: string; status: string; processed: number; passed: number; rejected: number; errors: number; reasons: Record<string, number>; note: string | null; updated_at: string };
-type Data = { job: { id: string; name: string; status: string; error: string | null; current_stage: string | null; locked_until: string | null; options: Record<string, unknown> }; steps: Step[]; logs: { id: number; stage: string | null; level: string; message: string; created_at: string }[]; people: { total: number; qualified: number; review: number; rejected: number } };
+type Data = { job: { id: string; name: string; status: string; error: string | null; current_stage: string | null; locked_until: string | null; options: Record<string, unknown>; icp_profile_id: string | null; providers: string[] }; steps: Step[]; logs: { id: number; stage: string | null; level: string; message: string; created_at: string }[]; people: { total: number; qualified: number; review: number; rejected: number } };
 
 export default function JobView({ id, canOperate }: { id: string; canOperate: boolean }) {
   const [d, setD] = useState<Data | null>(null), [err, setErr] = useState<string | null>(null), [busy, setBusy] = useState(false);
@@ -35,10 +36,9 @@ export default function JobView({ id, canOperate }: { id: string; canOperate: bo
         )}
       </div>
       {job.error && <div className="rounded-md border border-red-200 bg-red-50 p-3 text-sm text-red-800">{job.error}</div>}
-      <div className="grid grid-cols-4 gap-3 text-sm">
-        {(["total", "qualified", "review", "rejected"] as const).map((k) => <div key={k} className="card p-3"><div className="text-xs uppercase text-slate-500">{k === "total" ? "people found" : k}</div><div className="tabular text-xl font-semibold">{d.people[k].toLocaleString()}</div></div>)}
-      </div>
-      <div className="card overflow-hidden">
+      <JobSummary jobId={id} status={job.status} steps={d.steps} people={d.people} profileId={job.icp_profile_id} />
+      <details className="card overflow-hidden" open={job.status !== "completed"}>
+        <summary className="cursor-pointer px-4 py-3 text-sm font-semibold">Stage-by-stage details</summary>
         <table className="w-full">
           <thead className="bg-slate-50"><tr><th className="th">#</th><th className="th">Stage</th><th className="th">Status</th><th className="th text-right">Processed</th><th className="th text-right">Passed</th><th className="th text-right">Rejected</th><th className="th text-right">Errors</th><th className="th">Reasons / notes</th></tr></thead>
           <tbody>
@@ -59,7 +59,7 @@ export default function JobView({ id, canOperate }: { id: string; canOperate: bo
             ))}
           </tbody>
         </table>
-      </div>
+      </details>
       <div className="flex gap-3 text-sm">
         <Link className="btn-ghost" href={`/contacts?job=${id}`}>Review contacts</Link>
         <Link className="btn-ghost" href={`/companies?job=${id}`}>Companies</Link>
