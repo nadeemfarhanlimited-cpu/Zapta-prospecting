@@ -74,6 +74,6 @@ describe("SmartProspect job", () => {
     const { buildCsv } = await import("@/lib/csv/export");
     const { csv, rows } = buildCsv(await fetchExportRecords({ job_id: jobId, qualified_only: true }));
     expect(rows).toBe(1);
-    expect(csv.split("\r\n")[1]).toBe('Rita,Gomez,Regional Property Manager,Manager-Level,rita@acmepm.com,acmepm.com,Acme PM,,,https://www.linkedin.com/in/rita-gomez,"Austin, Texas, United States",Real Estate,Property Management,,,Operations,,USA,,25-100-Emp,Unused,smartprospect,Texas');
+    expect(csv.split("\r\n")[1]).toBe('Rita,Gomez,Regional Property Manager,Manager-Level,rita@acmepm.com,acmepm.com,Acme PM,,,https://www.linkedin.com/in/rita-gomez,"Austin, Texas, United States",Real Estate,Property Management,,,Operations,,USA,,25-100-Emp,Unused,SmartProspect,Texas');
   });
 });

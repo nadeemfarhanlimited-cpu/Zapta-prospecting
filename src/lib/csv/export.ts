@@ -26,7 +26,7 @@ export type ExportOptions = {
   bom?: boolean;           // UTF-8 BOM so Excel detects encoding (default true)
 };
 
-const SOURCE_LABEL: Record<string, string> = { apollo: "Apollo", growme: "Growme Organic", salesnav: "Sales Navigator", manual: "Manual", import: "Import" };
+const SOURCE_LABEL: Record<string, string> = { apollo: "Apollo", smartprospect: "SmartProspect", growme: "Growme Organic", salesnav: "Sales Navigator", manual: "Manual", import: "Import" };
 export const sourceLabel = (s: string) => SOURCE_LABEL[s] ?? s;
 
 /**

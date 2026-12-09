@@ -5,7 +5,10 @@ import { api } from "@/lib/api-client";
 type Preview = { total: number; headers: string[]; rows: Record<string, string>[] };
 type Job = { id: string; name: string };
 
-export default function ExportCenter({ jobs, initial }: { jobs: Job[]; initial: Record<string, string> }) {
+const KNOWN_SOURCES: [string, string][] = [["apollo", "Apollo"], ["smartprospect", "SmartProspect"], ["growme", "Growme Organic"], ["import", "Import"]];
+
+export default function ExportCenter({ jobs, initial, sources = [] }: { jobs: Job[]; initial: Record<string, string>; sources?: string[] }) {
+  const sourceOptions: [string, string][] = [["", "Any"], ...KNOWN_SOURCES, ...sources.filter((x) => !KNOWN_SOURCES.some(([k]) => k === x)).map((x) => [x, x] as [string, string])];
   const [f, setF] = useState({
     job_id: initial.job_id ?? "", qualified_only: initial.qualified_only ?? "1", review_status: initial.review_status ?? "", email_status: initial.email_status ?? "valid",
     usage_status: initial.usage_status ?? "Unused", data_source: initial.data_source ?? "", state: initial.state ?? "", search: initial.search ?? "",
@@ -28,7 +31,7 @@ export default function ExportCenter({ jobs, initial }: { jobs: Job[]; initial: 
         {sel("review_status", [["", "Any"], ["approved", "Approved"], ["pending", "Pending"], ["approved,pending", "Approved or pending"]], "Review status")}
         {sel("email_status", [["", "Any"], ["valid", "Valid"], ["valid,catch_all", "Valid + catch-all"], ["unverified", "Unverified"]], "Email status")}
         {sel("usage_status", [["", "Any"], ["Unused", "Unused"], ["Used", "Used"]], "Status")}
-        {sel("data_source", [["", "Any"], ["apollo", "Apollo"], ["growme", "Growme Organic"], ["import", "Import"]], "Data source")}
+        {sel("data_source", sourceOptions, "Data source")}
         <label className="text-xs text-slate-500">State<input className="field mt-0.5 py-1" value={f.state} placeholder="e.g. Texas" onChange={(e) => setF({ ...f, state: e.target.value })} /></label>
         <label className="text-xs text-slate-500">Search<input className="field mt-0.5 py-1" value={f.search} onChange={(e) => setF({ ...f, search: e.target.value })} /></label>
         <label className="text-xs text-slate-500">“Tier” column value<input className="field mt-0.5 py-1" value={f.tier} placeholder="blank" onChange={(e) => setF({ ...f, tier: e.target.value })} /></label>
