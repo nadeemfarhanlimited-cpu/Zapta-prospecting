@@ -1,7 +1,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { IcpFilters, coerceFilters, SENIORITIES } from "./schema";
-import { getSecret, providerReady } from "../integrations";
+import { getSecret, providerReady, mergeIntegrationConfig } from "../integrations";
 import { q } from "../db";
 import { recordUsage } from "../providers/http";
 
@@ -70,24 +70,41 @@ async function aiConfig(p: "openai" | "gemini") {
   return { key: (await getSecret(p))!, model: typeof r.config.model === "string" && r.config.model.trim() ? r.config.model.trim() : null };
 }
 
-async function viaOpenAI(userContent: string): Promise<IcpFilters> {
-  const { key, model } = await aiConfig("openai");
-  const res = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST", signal: AbortSignal.timeout(60_000),
-    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ model: model ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini", response_format: { type: "json_object" },
-      messages: [{ role: "system", content: JSON_RULES() }, { role: "user", content: userContent }] }),
-  });
+/** Model names change often (providers retire them). When the configured/default model is gone, pick a current one and remember it. */
+const isModelGone = (status: number, msg: string) => status === 404 || /model.*(not found|no longer available|does not exist|not supported|deprecated)|model_not_found/i.test(msg);
+const versionOf = (id: string) => (id.match(/(\d+(?:\.\d+)?)/)?.[1] ?? "0").split(".").map(Number).reduce((a, n, i) => a + n / 100 ** i, 0);
+
+async function pickGeminiModel(key: string, hint?: string): Promise<string> {
+  if (hint) return hint;
+  const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=200", { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(20_000) });
   const body = await res.json().catch(() => ({}));
-  await recordUsage("openai", { calls: 1, errors: res.ok ? 0 : 1 });
-  if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}: ${String(body?.error?.message ?? "request failed").slice(0, 240)}`);
-  return coerceFilters(parseJson(String(body?.choices?.[0]?.message?.content ?? "")));
+  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${String(body?.error?.message ?? "could not list models")}`);
+  const ids = ((body.models ?? []) as { name: string; supportedGenerationMethods?: string[] }[])
+    .filter((m) => m.supportedGenerationMethods?.includes("generateContent"))
+    .map((m) => m.name.replace(/^models\//, ""))
+    .filter((id) => /^gemini-[\d.]+-flash/.test(id) && !/image|tts|audio|live|thinking|exp|preview|embedding/i.test(id));
+  if (!ids.length) throw new Error("Gemini: no usable model found for this key.");
+  // Newest version first; at the same version prefer plain flash over flash-lite.
+  ids.sort((x, y) => versionOf(y) - versionOf(x) || Number(/lite/.test(x)) - Number(/lite/.test(y)) || x.length - y.length);
+  return ids[0];
 }
 
-async function viaGemini(userContent: string): Promise<IcpFilters> {
-  const { key, model } = await aiConfig("gemini");
-  const m = model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
-  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+async function pickOpenAIModel(key: string): Promise<string> {
+  const res = await fetch("https://api.openai.com/v1/models", { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(20_000) });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}: ${String(body?.error?.message ?? "could not list models")}`);
+  const ids = ((body.data ?? []) as { id: string }[]).map((m) => m.id).filter((id) => /^gpt-\d+(\.\d+)?(-mini)?$/.test(id));
+  if (!ids.length) throw new Error("OpenAI: no usable GPT model found for this key.");
+  ids.sort((x, y) => Number(/mini/.test(y)) - Number(/mini/.test(x)) || versionOf(y) - versionOf(x)); // cheapest current: newest -mini
+  return ids[0];
+}
+
+async function rememberModel(p: "openai" | "gemini", model: string) {
+  await mergeIntegrationConfig(p, { model });
+}
+
+async function geminiCall(key: string, model: string, userContent: string) {
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST", signal: AbortSignal.timeout(60_000),
     headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
     body: JSON.stringify({ systemInstruction: { parts: [{ text: JSON_RULES() }] }, contents: [{ role: "user", parts: [{ text: userContent }] }],
@@ -95,9 +112,54 @@ async function viaGemini(userContent: string): Promise<IcpFilters> {
   });
   const body = await res.json().catch(() => ({}));
   await recordUsage("gemini", { calls: 1, errors: res.ok ? 0 : 1 });
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${String(body?.error?.message ?? "request failed").slice(0, 240)}`);
-  const text = (body?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? "").join("");
+  return { res, body, msg: String(body?.error?.message ?? "request failed") };
+}
+
+async function viaGemini(userContent: string): Promise<IcpFilters> {
+  const { key, model } = await aiConfig("gemini");
+  let m = model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+  let r = await geminiCall(key, m, userContent);
+  if (!r.res.ok && isModelGone(r.res.status, r.msg)) {
+    const suggested = r.msg.match(/use (?:models\/)?(gemini-[\w.-]+)/i)?.[1];
+    m = await pickGeminiModel(key, suggested);
+    r = await geminiCall(key, m, userContent);
+    if (!r.res.ok && suggested) { m = await pickGeminiModel(key); r = await geminiCall(key, m, userContent); }
+    if (r.res.ok) await rememberModel("gemini", m);
+  }
+  if (!r.res.ok) throw new Error(`Gemini HTTP ${r.res.status} (model ${m}): ${r.msg}`);
+  const text = (r.body?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? "").join("");
   return coerceFilters(parseJson(text));
+}
+
+async function openaiCall(key: string, model: string, userContent: string) {
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(60_000),
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model, response_format: { type: "json_object" }, messages: [{ role: "system", content: JSON_RULES() }, { role: "user", content: userContent }] }),
+  });
+  const body = await res.json().catch(() => ({}));
+  await recordUsage("openai", { calls: 1, errors: res.ok ? 0 : 1 });
+  return { res, body, msg: String(body?.error?.message ?? "request failed"), code: String(body?.error?.code ?? "") };
+}
+
+async function viaOpenAI(userContent: string): Promise<IcpFilters> {
+  const { key, model } = await aiConfig("openai");
+  let m = model ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini";
+  let r = await openaiCall(key, m, userContent);
+  if (!r.res.ok && isModelGone(r.res.status, `${r.code} ${r.msg}`)) {
+    m = await pickOpenAIModel(key);
+    r = await openaiCall(key, m, userContent);
+    if (r.res.ok) await rememberModel("openai", m);
+  }
+  if (!r.res.ok) throw new Error(`OpenAI HTTP ${r.res.status} (model ${m}): ${r.msg}`);
+  return coerceFilters(parseJson(String(r.body?.choices?.[0]?.message?.content ?? "")));
+}
+
+function friendlyAiError(label: string, m: string): string {
+  if (/HTTP 401|401 |invalid.*(key|token)|authentication|API_KEY_INVALID|API key not valid/i.test(m)) return `${label}: API key rejected. Create a new key and save it`;
+  if (/HTTP 429|429 |quota|credit balance|billing|insufficient|RESOURCE_EXHAUSTED/i.test(m)) return `${label}: no credit or quota left on this account`;
+  if (/HTTP 403|PERMISSION_DENIED/i.test(m)) return `${label}: this key isn't allowed to use the API (check the project/organization settings)`;
+  return `${label}: ${m.replace(/\(request_id[^)]*\)/, "").trim()}`;
 }
 
 export type AiProvider = "anthropic" | "openai" | "gemini";
@@ -117,16 +179,16 @@ async function aiOrder(): Promise<AiProvider[]> {
 
 /** Runs the request on the best available AI; if one fails (bad key, no credit), tries the next. */
 async function callTool(userContent: string, only?: AiProvider): Promise<IcpFilters> {
-  const order = only ? [only] : await aiOrder();
+  if (only) {
+    try { return await RUN[only](userContent); }
+    catch (e) { throw new Error(friendlyAiError(LABEL[only], (e as Error).message)); }
+  }
+  const order = await aiOrder();
   if (!order.length) throw new Error("No AI is set up for ICP interpretation. Add a Claude, ChatGPT or Gemini key in Source Integrations.");
   const errs: string[] = [];
   for (const p of order) {
     try { return await RUN[p](userContent); }
-    catch (e) {
-      const m = (e as Error).message;
-      const why = /401|invalid.*(key|token)|authentication/i.test(m) ? "API key rejected" : /429|quota|credit|billing|insufficient/i.test(m) ? "no credit / quota left" : m.replace(/\(request_id[^)]*\)/, "").slice(0, 160);
-      errs.push(`${LABEL[p]}: ${why}`);
-    }
+    catch (e) { errs.push(friendlyAiError(LABEL[p], (e as Error).message)); }
   }
   throw new Error(`Couldn't interpret the ICP. ${errs.join(" · ")}. Fix or add a key in Source Integrations (Gemini has a free tier).`);
 }

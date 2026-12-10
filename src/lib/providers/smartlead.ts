@@ -38,7 +38,15 @@ export async function addLeads(campaignId: string, leads: SmartleadLead[]) {
   }, { provider: "smartlead", perMinute, retries: 2, redact: [key] })) as Record<string, unknown>;
 }
 
+/** Smartlead answers 401 "Plan expired!" when the subscription lapses; that is not a bad key. */
+export function smartleadPlanError(e: unknown): Error {
+  const m = (e as Error)?.message ?? String(e);
+  if (/plan expired/i.test(m)) return new Error("Your Smartlead plan has expired. Renew it in Smartlead (Settings → Billing). SmartProspect search and the Smartlead handoff both stop until then; the key itself is fine.");
+  if (/HTTP 401/.test(m)) return new Error("Smartlead rejected this API key. Copy it again from Smartlead → Settings → API key.");
+  return e as Error;
+}
+
 export async function testSmartlead() {
-  const c = await listCampaigns();
+  const c = await listCampaigns().catch((e) => { throw smartleadPlanError(e); });
   return `Connected. ${c.length} campaign(s) visible.`;
 }

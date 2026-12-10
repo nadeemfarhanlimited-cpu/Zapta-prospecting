@@ -31,6 +31,7 @@ function shortError(e: unknown): { text: string; blocked: boolean } {
   const m = (e as Error)?.message ?? String(e);
   if (/API_INACCESSIBLE|not included in your Free plan|ACCESS_DENIED/i.test(m))
     return { text: "Your Apollo plan doesn't allow search through the API (Free plan). Upgrade to any paid Apollo plan and use a master API key.", blocked: true };
+  if (/plan expired/i.test(m)) return { text: "The provider says your plan has expired (Smartlead: renew under Settings → Billing). The key itself is fine.", blocked: true };
   if (/HTTP 401|invalid api key|unauthor/i.test(m)) return { text: "The API key was rejected. Re-enter it in Source Integrations.", blocked: true };
   if (/HTTP 429|rate limit/i.test(m)) return { text: "The provider is rate-limiting requests. Wait a minute and try again.", blocked: false };
   return { text: m.replace(/^\w+: /, "").slice(0, 240), blocked: false };

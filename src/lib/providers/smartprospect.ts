@@ -1,3 +1,4 @@
+import { smartleadPlanError } from "./smartlead";
 import type { IcpFilters } from "../icp/schema";
 import { getSecret, providerReady } from "../integrations";
 import { providerFetch, recordUsage, ProviderError } from "./http";
@@ -49,7 +50,7 @@ export async function spFindEmails(contacts: { firstName: string; lastName: stri
 }
 
 export async function testSmartProspect() {
-  const res = await post("/search-contacts", { limit: 1 });
+  const res = await post("/search-contacts", { limit: 1 }).catch((e) => { throw smartleadPlanError(e); });
   if (res.success === false) throw new Error(String(res.message ?? "search failed"));
   const total = Number(((res.data ?? {}) as { total_count?: number }).total_count ?? 0);
   return `Connected. SmartProspect search works (database reports ${total.toLocaleString()} contacts). Email finding uses your SmartProspect credits.`;

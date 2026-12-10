@@ -21,11 +21,15 @@ const GROUPS: { title: string; kinds: string[] }[] = [
 /** Turn raw provider errors (HTTP + JSON) into one readable sentence; keep the raw text for the details toggle. */
 function readable(msg: string): string {
   if (/API_INACCESSIBLE|Free plan/i.test(msg)) return "Your Apollo plan (Free) doesn't include search through the API. Upgrade to a paid plan and use a master API key.";
+  if (/plan expired/i.test(msg)) return "The provider says your plan has expired. Renew the subscription; the key itself is fine.";
+  // Messages written by the app itself are already readable; show them whole.
+  if (/^(Claude|ChatGPT|Gemini|Connected|Key works|Your |Smartlead |Instantly |The key|Couldn't interpret)/.test(msg)) return msg;
+  if (/model.*(no longer available|not found|does not exist)/i.test(msg)) return "That AI model has been retired. Clear the Model box (or enter a current model) and test again; the app also picks a current model automatically.";
   if (/HTTP 401|rejected|invalid.*key/i.test(msg)) return "The API key was rejected. Copy it again from the provider and save it.";
-  if (/HTTP 429/.test(msg)) return "The provider is rate-limiting requests. Try again in a minute.";
+  if (/HTTP 429/.test(msg)) return "The provider is rate-limiting requests or the account is out of quota. Try again in a minute.";
   if (/network error|timeout|ENOTFOUND/i.test(msg)) return "Couldn't reach the provider. Check the service status and try again.";
-  const m = msg.match(/"(?:error|message)":"([^"]{5,200})"/);
-  return (m ? m[1] : msg).replace(/^\w+: /, "").slice(0, 220);
+  const m = msg.match(/"(?:error|message)":"([^"]{5,300})"/);
+  return (m ? m[1] : msg).replace(/^\w+: /, "");
 }
 
 function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => void }) {
