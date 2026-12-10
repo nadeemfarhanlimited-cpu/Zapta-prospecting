@@ -8,8 +8,10 @@ import { searchReady } from "./integrations";
 import { spSearchRaw } from "./providers/smartprospect";
 import { spSearchBody } from "./providers/smartprospect-params";
 import { apolloPeoplePreviewParams, apolloPeoplePreview } from "./providers/apollo";
+import { instantlyPreview } from "./providers/instantly";
+import { instantlySearchFilters } from "./providers/instantly-params";
 
-export type PreviewSource = "smartprospect" | "apollo" | "database";
+export type PreviewSource = "smartprospect" | "apollo" | "instantly" | "database";
 
 export type PreviewRow = {
   name: string; title: string; seniority: string; company: string; domain: string;
@@ -80,6 +82,27 @@ async function apollo(f: IcpFilters, limit: number): Promise<PreviewResult> {
   }
 }
 
+async function instantly(f: IcpFilters, limit: number): Promise<PreviewResult> {
+  const r = await searchReady("instantly");
+  if (!r.ready) return { source: "instantly", total: null, rows: [], error: r.reason === "API key not configured" ? "Add your Instantly API key in Source Integrations to compare its leads." : r.reason, blocked: true };
+  try {
+    const { leads, total, redacted, request } = await instantlyPreview(f);
+    const rows = leads.slice(0, limit).map((l) => {
+      const parts = s(l.location).split(",").map((x) => x.trim()).filter(Boolean);
+      return {
+        ...blank,
+        name: s(l.fullName) || [s(l.firstName), s(l.lastName)].filter(Boolean).join(" "), title: s(l.jobTitle), company: s(l.companyName),
+        city: parts.length >= 3 ? parts[0] : "", state: parts.length >= 2 ? parts[parts.length - 2] : "", country: parts[parts.length - 1] ?? "",
+        linkedin: s(l.linkedIn), email_status: "found on enrichment (Instantly credits)", origin: "Instantly",
+      };
+    });
+    return { source: "instantly", total, rows, request, note: `Preview is free. Instantly's preview doesn't return website, industry or headcount; those are filtered in the search itself.${redacted ? ` ${redacted} results hidden by Instantly (plan limit).` : ""}` };
+  } catch (e) {
+    const { text, blocked } = shortError(e);
+    return { source: "instantly", total: null, rows: [], request: { search_filters: instantlySearchFilters(f) }, error: /HTTP 40[23]/.test(text) ? "Instantly refused the SuperSearch request: the key needs SuperSearch access (supersearch_enrichments:read) and a plan that includes it." : text, blocked: blocked || /HTTP 40[23]/.test(text) };
+  }
+}
+
 /** Records you already own (CSV imports, Growme Organic exports, earlier jobs), matched against the ICP. */
 async function database(f: IcpFilters, limit: number, origins: string[]): Promise<PreviewResult> {
   const where: string[] = [], args: unknown[] = [];
@@ -134,5 +157,6 @@ export async function previewSource(source: PreviewSource, f: IcpFilters, opts: 
   const limit = Math.max(1, Math.min(100, opts.limit ?? 100));
   if (source === "smartprospect") return smartprospect(f, limit);
   if (source === "apollo") return apollo(f, limit);
+  if (source === "instantly") return instantly(f, limit);
   return database(f, limit, opts.origins ?? []);
 }

@@ -8,7 +8,7 @@ export const maxDuration = 60;
 /** First 100 records a source returns for an ICP (or for unsaved filters), mapped to one row shape. No email credits are spent. */
 export const POST = handler("operator", async (req) => {
   const b = (await req.json()) as { icp_profile_id?: string; filters?: unknown; source: PreviewSource; origins?: string[] };
-  if (!["smartprospect", "apollo", "database"].includes(b.source)) throw new Error("Unknown source");
+  if (!["smartprospect", "apollo", "instantly", "database"].includes(b.source)) throw new Error("Unknown source");
   let raw = b.filters;
   if (!raw) {
     const p = await q1<{ filters: unknown }>("select filters from icp_profiles where id=$1", [b.icp_profile_id]);

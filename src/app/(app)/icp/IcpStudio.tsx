@@ -59,7 +59,7 @@ export default function IcpStudio({ profiles, initialId }: { profiles: Profile[]
           </label>
           <div className="flex items-center justify-between">
             <button type="button" className="text-xs text-slate-500 underline" onClick={() => setText(EXAMPLE)}>Use example</button>
-            <button className="btn-primary" disabled={!!busy || text.trim().length < 10} onClick={interpret}>{busy === "interpret" ? "Interpreting…" : "Interpret with Claude"}</button>
+            <button className="btn-primary" disabled={!!busy || text.trim().length < 10} onClick={interpret}>{busy === "interpret" ? "Interpreting…" : "Interpret with AI"}</button>
           </div>
         </div>
 

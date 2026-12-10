@@ -6,6 +6,13 @@ import { testSmartlead } from "@/lib/providers/smartlead";
 import { interpretIcp } from "@/lib/icp/claude";
 import { testSmartProspect } from "@/lib/providers/smartprospect";
 import { testGrowme } from "@/lib/providers/growme";
+import { testInstantly } from "@/lib/providers/instantly";
+import type { AiProvider } from "@/lib/icp/claude";
+
+async function testAi(p: AiProvider) {
+  const f = await interpretIcp("Property management companies in Austin, Texas with 11-200 employees; property managers.", p);
+  return `Connected. Test ICP interpreted: ${f.titles.required.length} job titles, ${f.industries.required.length + f.company_keywords.required.length} industry/keyword filters.`;
+}
 import { audit } from "@/lib/audit";
 
 const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
@@ -14,7 +21,10 @@ const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
   smartlead: testSmartlead,
   smartprospect: testSmartProspect,
   growme: testGrowme,
-  anthropic: async () => { const f = await interpretIcp("Property management companies in Austin, Texas with 11-200 employees; property managers."); return `Connected. Parsed test ICP (${f.titles.required.length} titles).`; },
+  anthropic: () => testAi("anthropic"),
+  openai: () => testAi("openai"),
+  gemini: () => testAi("gemini"),
+  instantly: testInstantly,
 };
 
 export const maxDuration = 60;

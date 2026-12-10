@@ -1,7 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { IcpFilters, coerceFilters, SENIORITIES } from "./schema";
-import { getSecret } from "../integrations";
+import { getSecret, providerReady } from "../integrations";
+import { q } from "../db";
 import { recordUsage } from "../providers/http";
 
 const MODEL = process.env.ANTHROPIC_MODEL ?? "claude-sonnet-5-5";
@@ -29,11 +30,11 @@ function toolSchema() {
 
 async function client() {
   const key = await getSecret("anthropic");
-  if (!key) throw new Error("Claude is not configured. Add an Anthropic API key in Settings > Integrations.");
+  if (!key) throw new Error("Claude is not configured.");
   return new Anthropic({ apiKey: key });
 }
 
-async function callTool(userContent: string): Promise<IcpFilters> {
+async function viaClaude(userContent: string): Promise<IcpFilters> {
   const c = await client();
   const res = await c.messages.create({
     model: MODEL,
@@ -49,8 +50,89 @@ async function callTool(userContent: string): Promise<IcpFilters> {
   return coerceFilters(block.input);
 }
 
-export async function interpretIcp(text: string): Promise<IcpFilters> {
-  return callTool(`ICP request:\n"""${text}"""`);
+/* ── GPT and Gemini: same instructions, JSON output validated by the same schema ── */
+
+const JSON_RULES = () => `${SYSTEM}
+
+Return ONLY one JSON object (no prose, no code fences) that matches this JSON Schema exactly. Every list-type criterion is an object with "required", "preferred" and "excluded" arrays.
+${JSON.stringify(toolSchema())}`;
+
+function parseJson(text: string): unknown {
+  const s = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "");
+  const a = s.indexOf("{"), b = s.lastIndexOf("}");
+  if (a < 0 || b < a) throw new Error("The AI did not return JSON filters");
+  return JSON.parse(s.slice(a, b + 1));
+}
+
+async function aiConfig(p: "openai" | "gemini") {
+  const r = await providerReady(p);
+  if (!r.ready) throw new Error(`${p} is not configured.`);
+  return { key: (await getSecret(p))!, model: typeof r.config.model === "string" && r.config.model.trim() ? r.config.model.trim() : null };
+}
+
+async function viaOpenAI(userContent: string): Promise<IcpFilters> {
+  const { key, model } = await aiConfig("openai");
+  const res = await fetch("https://api.openai.com/v1/chat/completions", {
+    method: "POST", signal: AbortSignal.timeout(60_000),
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: model ?? process.env.OPENAI_MODEL ?? "gpt-4.1-mini", response_format: { type: "json_object" },
+      messages: [{ role: "system", content: JSON_RULES() }, { role: "user", content: userContent }] }),
+  });
+  const body = await res.json().catch(() => ({}));
+  await recordUsage("openai", { calls: 1, errors: res.ok ? 0 : 1 });
+  if (!res.ok) throw new Error(`OpenAI HTTP ${res.status}: ${String(body?.error?.message ?? "request failed").slice(0, 240)}`);
+  return coerceFilters(parseJson(String(body?.choices?.[0]?.message?.content ?? "")));
+}
+
+async function viaGemini(userContent: string): Promise<IcpFilters> {
+  const { key, model } = await aiConfig("gemini");
+  const m = model ?? process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+  const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`, {
+    method: "POST", signal: AbortSignal.timeout(60_000),
+    headers: { "x-goog-api-key": key, "Content-Type": "application/json" },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: JSON_RULES() }] }, contents: [{ role: "user", parts: [{ text: userContent }] }],
+      generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
+  });
+  const body = await res.json().catch(() => ({}));
+  await recordUsage("gemini", { calls: 1, errors: res.ok ? 0 : 1 });
+  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${String(body?.error?.message ?? "request failed").slice(0, 240)}`);
+  const text = (body?.candidates?.[0]?.content?.parts ?? []).map((x: { text?: string }) => x.text ?? "").join("");
+  return coerceFilters(parseJson(text));
+}
+
+export type AiProvider = "anthropic" | "openai" | "gemini";
+const LABEL: Record<AiProvider, string> = { anthropic: "Claude", openai: "ChatGPT", gemini: "Gemini" };
+const RUN: Record<AiProvider, (u: string) => Promise<IcpFilters>> = { anthropic: viaClaude, openai: viaOpenAI, gemini: viaGemini };
+
+/** Configured AI providers, ones that last tested OK first, then Claude → ChatGPT → Gemini. */
+async function aiOrder(): Promise<AiProvider[]> {
+  const order: AiProvider[] = ["anthropic", "openai", "gemini"];
+  const rows = await q<{ provider: string; status: string }>("select provider, status from integrations where provider = any($1)", [order]);
+  const st = new Map(rows.map((r) => [r.provider, r.status]));
+  const ready: AiProvider[] = [];
+  for (const p of order) if ((await providerReady(p)).ready) ready.push(p);
+  const rank = (p: AiProvider) => (st.get(p) === "ok" ? 0 : st.get(p) === "error" ? 2 : 1);
+  return ready.sort((a, b) => rank(a) - rank(b));
+}
+
+/** Runs the request on the best available AI; if one fails (bad key, no credit), tries the next. */
+async function callTool(userContent: string, only?: AiProvider): Promise<IcpFilters> {
+  const order = only ? [only] : await aiOrder();
+  if (!order.length) throw new Error("No AI is set up for ICP interpretation. Add a Claude, ChatGPT or Gemini key in Source Integrations.");
+  const errs: string[] = [];
+  for (const p of order) {
+    try { return await RUN[p](userContent); }
+    catch (e) {
+      const m = (e as Error).message;
+      const why = /401|invalid.*(key|token)|authentication/i.test(m) ? "API key rejected" : /429|quota|credit|billing|insufficient/i.test(m) ? "no credit / quota left" : m.replace(/\(request_id[^)]*\)/, "").slice(0, 160);
+      errs.push(`${LABEL[p]}: ${why}`);
+    }
+  }
+  throw new Error(`Couldn't interpret the ICP. ${errs.join(" · ")}. Fix or add a key in Source Integrations (Gemini has a free tier).`);
+}
+
+export async function interpretIcp(text: string, only?: AiProvider): Promise<IcpFilters> {
+  return callTool(`ICP request:\n"""${text}"""`, only);
 }
 
 export async function reviseFilters(current: IcpFilters, instruction: string): Promise<IcpFilters> {

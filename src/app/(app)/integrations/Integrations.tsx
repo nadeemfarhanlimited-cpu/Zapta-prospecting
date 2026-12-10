@@ -14,7 +14,8 @@ const STATUS: Record<string, { label: string; dot: string; pill: string }> = {
 };
 const GROUPS: { title: string; kinds: string[] }[] = [
   { title: "Data sources", kinds: ["Data source", "Enrichment"] },
-  { title: "AI, verification and sending", kinds: ["AI", "Email verification", "Campaign handoff"] },
+  { title: "AI for ICP interpretation (any one is enough)", kinds: ["AI"] },
+  { title: "Verification and sending", kinds: ["Email verification", "Campaign handoff"] },
 ];
 
 /** Turn raw provider errors (HTTP + JSON) into one readable sentence; keep the raw text for the details toggle. */
@@ -29,6 +30,9 @@ function readable(msg: string): string {
 
 function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => void }) {
   const [secret, setSecret] = useState(""), [perMin, setPerMin] = useState(String(r.config.per_minute ?? ""));
+  const isAi = r.kind === "AI" && r.provider !== "anthropic";
+  const [model, setModel] = useState(String(r.config.model ?? ""));
+  const cfgChanged = perMin !== String(r.config.per_minute ?? "") || (isAi && model !== String(r.config.model ?? ""));
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string; raw?: string } | null>(null), [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const locked = r.provider === "salesnav" || r.provider === "smartprospect";
@@ -37,7 +41,7 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
   const save = async (extra: Record<string, unknown> = {}, label = "save") => {
     setBusy(label); setMsg(null);
     try {
-      await api("/api/integrations", { provider: r.provider, secret: secret || undefined, config: perMin ? { ...r.config, per_minute: Number(perMin) } : undefined, ...extra });
+      await api("/api/integrations", { provider: r.provider, secret: secret || undefined, config: cfgChanged ? { ...r.config, per_minute: perMin ? Number(perMin) : undefined, ...(isAi ? { model: model.trim() || undefined } : {}) } : undefined, ...extra });
       const hadSecret = !!secret; setSecret(""); reload();
       setMsg({ tone: "ok", text: hadSecret ? "Key saved. Press Test connection to check it." : "Saved." });
     } catch (e) { setMsg({ tone: "err", text: readable((e as Error).message) }); }
@@ -95,10 +99,13 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
             <label className="min-w-56 flex-1 text-xs text-slate-500">API key
               <input className="field mt-1" type="password" autoComplete="off" placeholder={r.has_secret ? "•••••• saved. Paste a new key to replace it" : "Paste your API key"} value={secret} onChange={(e) => setSecret(e.target.value)} />
             </label>
+            {isAi && <label className="w-44 text-xs text-slate-500">Model (optional)
+              <input className="field mt-1" placeholder={r.provider === "gemini" ? "gemini-2.5-flash" : "gpt-4.1-mini"} value={model} onChange={(e) => setModel(e.target.value)} />
+            </label>}
             <label className="w-28 text-xs text-slate-500">Requests/min
               <input className="field mt-1" type="number" placeholder="default" value={perMin} onChange={(e) => setPerMin(e.target.value)} />
             </label>
-            <button className="btn-primary" disabled={!!busy || (!secret && perMin === String(r.config.per_minute ?? ""))} onClick={() => save()}>{busy === "save" ? "Saving…" : "Save"}</button>
+            <button className="btn-primary" disabled={!!busy || (!secret && !cfgChanged)} onClick={() => save()}>{busy === "save" ? "Saving…" : "Save"}</button>
           </div>
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-ghost" disabled={!!busy || !r.has_secret} title={r.has_secret ? "" : "Save a key first"} onClick={test}>{busy === "test" ? "Testing…" : "Test connection"}</button>

@@ -6,18 +6,20 @@ import { api } from "@/lib/api-client";
 import { coerceFilters, validateForRun, type IcpFilters } from "@/lib/icp/schema";
 import { companySearchParams, peopleSearchPasses, peopleSearchParams, apolloPeoplePreviewParams } from "@/lib/providers/apollo-params";
 import { spSearchBody } from "@/lib/providers/smartprospect-params";
+import { instantlySearchFilters } from "@/lib/providers/instantly-params";
 import { DEFAULT_OPTIONS, type JobOptions } from "@/lib/pipeline/stages";
 import { UNSUPPORTED_REQUIRED } from "@/lib/explain";
 
 type Profile = { id: string; name: string; raw_text?: string; filters: IcpFilters; version: number };
 type Ready = Record<string, { ready: boolean; reason?: string }>;
-type Src = "smartprospect" | "apollo" | "database";
+type Src = "smartprospect" | "apollo" | "instantly" | "database";
 type Row = { name: string; title: string; seniority: string; company: string; domain: string; city: string; state: string; country: string; industry: string; headcount: string; linkedin: string; email: string; email_status: string; origin: string };
 type Preview = { source: Src; total: number | null; rows: Row[]; request?: unknown; error?: string; blocked?: boolean; note?: string };
 
 const SOURCES: { id: Src; label: string; sub: string }[] = [
   { id: "smartprospect", label: "SmartProspect", sub: "Smartlead lead database" },
   { id: "apollo", label: "Apollo", sub: "People search" },
+  { id: "instantly", label: "Instantly", sub: "SuperSearch lead database" },
   { id: "database", label: "Central Database", sub: "Imports · Growme Organic · past jobs" },
 ];
 
@@ -77,15 +79,15 @@ function FilterOverview({ f }: { f: IcpFilters }) {
 }
 
 /* How each filter is applied by each source — mirrors the code in providers/*-params.ts and lib/preview.ts. */
-const MAP: [string, string, string, string][] = [
-  ["Industry / keywords", "In search (industry or keyword)", "In search (keywords)", "Industry, name & keywords"],
-  ["Location", "Person's location", "Company HQ location", "Person or company HQ"],
-  ["Headcount", "Checked after search", "In search", "In search"],
-  ["Job titles", "In search", "In search (+ similar titles)", "Title contains"],
-  ["Seniority", "Turned into title keywords", "In search", "Seniority or title"],
-  ["Excluded titles / industries", "Titles in search · industries after", "In search", "In search"],
-  ["Hiring signals", "Not available", "Job postings (credits)", "Not available"],
-  ["Email", "Found on job run (1 credit if valid)", "Revealed on job run (credits)", "Already stored"],
+const MAP: [string, string, string, string, string][] = [
+  ["Industry / keywords", "In search (industry or keyword)", "In search (keywords)", "In search (keyword filter)", "Industry, name & keywords"],
+  ["Location", "Person's location", "Company HQ location", "Company HQ or person (your HQ setting)", "Person or company HQ"],
+  ["Headcount", "Checked after search", "In search", "In search", "In search"],
+  ["Job titles", "In search", "In search (+ similar titles)", "In search (contains)", "Title contains"],
+  ["Seniority", "Turned into title keywords", "In search", "In search (level)", "Seniority or title"],
+  ["Excluded titles / industries", "Titles in search · industries after", "In search", "In search", "In search"],
+  ["Hiring signals", "Not available", "Job postings (credits)", "Not available", "Not available"],
+  ["Email", "Found on job run (1 credit if valid)", "Revealed on job run (credits)", "Enrichment (Instantly credits)", "Already stored"],
 ];
 
 function SourceMapping() {
@@ -93,7 +95,7 @@ function SourceMapping() {
     <details className="group">
       <summary className="cursor-pointer select-none text-xs font-medium text-[var(--color-accent)]">How each source applies these filters</summary>
       <div className="mt-3 overflow-x-auto">
-        <table className="w-full min-w-[640px] text-xs">
+        <table className="w-full min-w-[820px] text-xs">
           <thead><tr className="bg-slate-50"><th className="th">Filter</th>{SOURCES.map((s) => <th key={s.id} className="th">{s.label}</th>)}</tr></thead>
           <tbody>{MAP.map(([k, ...v]) => (
             <tr key={k} className="border-t border-slate-100">
@@ -190,6 +192,38 @@ function PreviewTable({ p, loading }: { p: Preview | null; loading: boolean }) {
   );
 }
 
+
+/* ───────────── A/B comparison across sources ───────────── */
+
+function SourceComparison({ sources, onLoadAll, onPick }: { sources: { id: Src; label: string; p?: Preview; busy: boolean; ready?: boolean }[]; onLoadAll: () => void; onPick: (s: Src) => void }) {
+  const pct = (rows: Row[], fn: (r: Row) => boolean) => (rows.length ? `${Math.round((100 * rows.filter(fn).length) / rows.length)}%` : "—");
+  const metrics: [string, (p: Preview) => string][] = [
+    ["Matching records", (p) => (p.total == null ? "—" : p.total.toLocaleString())],
+    ["Loaded (first 100)", (p) => String(p.rows.length)],
+    ["Unique companies", (p) => String(new Set(p.rows.map((r) => (r.domain || r.company).toLowerCase()).filter(Boolean)).size)],
+    ["Have LinkedIn", (p) => pct(p.rows, (r) => !!r.linkedin)],
+    ["Have website", (p) => pct(p.rows, (r) => !!r.domain)],
+    ["Have email now", (p) => pct(p.rows, (r) => !!r.email)],
+  ];
+  return (
+    <details className="border-b border-slate-100 px-5 py-3">
+      <summary className="cursor-pointer select-none text-xs font-medium text-[var(--color-accent)]">Compare sources side by side (A/B)</summary>
+      <div className="mt-3 overflow-x-auto">
+        <table className="w-full min-w-[720px] text-xs">
+          <thead><tr className="bg-slate-50"><th className="th">Metric</th>{sources.map((s) => <th key={s.id} className="th cursor-pointer hover:text-slate-800" onClick={() => onPick(s.id)}>{s.label}</th>)}</tr></thead>
+          <tbody>{metrics.map(([label, fn]) => (
+            <tr key={label} className="border-t border-slate-100">
+              <td className="td text-xs font-medium">{label}</td>
+              {sources.map((s) => <td key={s.id} className="td tabular text-xs">{s.busy ? "…" : !s.ready ? <span className="text-slate-300">not set up</span> : s.p?.error ? <span className="text-amber-700">unavailable</span> : s.p ? fn(s.p) : <span className="text-slate-300">not loaded</span>}</td>)}
+            </tr>))}</tbody>
+        </table>
+        <button className="btn-ghost mt-3 py-1 text-xs" onClick={onLoadAll}>Load all sources</button>
+        <span className="ml-2 text-xs text-slate-400">Same ICP, same moment. Click a source name to open its records.</span>
+      </div>
+    </details>
+  );
+}
+
 /* ───────────── page ───────────── */
 
 export default function SearchBuilder({ profiles, initialId, ready, origins }: { profiles: Profile[]; initialId?: string; ready: Ready; origins: string[] }) {
@@ -253,7 +287,7 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
   }
   if (!profiles.length) return <div className="card p-6 text-sm">No ICP profiles yet. <Link className="text-[var(--color-accent)] underline" href="/icp">Create one in ICP Studio</Link>.</div>;
 
-  const tabReady: Record<Src, { ready: boolean; reason?: string }> = { smartprospect: ready.smartprospect, apollo: ready.apollo, database: { ready: true } };
+  const tabReady: Record<Src, { ready: boolean; reason?: string }> = { smartprospect: ready.smartprospect, apollo: ready.apollo, instantly: ready.instantly ?? { ready: false }, database: { ready: true } };
 
   return (
     <div className="space-y-5">
@@ -365,6 +399,8 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
           <button className="btn-ghost ml-auto py-0.5 text-xs" disabled={!!loading[keyOf(tab)]} onClick={() => load(tab, true)}>{loading[keyOf(tab)] ? "Loading…" : "Refresh"}</button>
         </div>
 
+        <SourceComparison sources={SOURCES.map((s) => ({ ...s, p: cache[keyOf(s.id)], busy: !!loading[keyOf(s.id)], ready: tabReady[s.id]?.ready }))}
+          onLoadAll={() => SOURCES.forEach((s) => load(s.id))} onPick={setTab} />
         <PreviewTable p={current} loading={!!loading[keyOf(tab)] && !current} />
 
         {tab === "smartprospect" && ready.smartprospect?.ready && (
@@ -389,8 +425,10 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
 
         {f && tab !== "database" && (
           <details className="border-t border-slate-100 px-5 py-3 text-sm">
-            <summary className="cursor-pointer text-xs font-medium text-slate-500">Exact request sent to {tab === "apollo" ? "Apollo" : "SmartProspect"}</summary>
-            <pre className="mt-2 max-h-80 overflow-auto rounded bg-slate-50 p-3 text-xs">{JSON.stringify(tab === "smartprospect"
+            <summary className="cursor-pointer text-xs font-medium text-slate-500">Exact request sent to {SOURCES.find((s) => s.id === tab)?.label}</summary>
+            <pre className="mt-2 max-h-80 overflow-auto rounded bg-slate-50 p-3 text-xs">{JSON.stringify(tab === "instantly"
+              ? { search_filters: instantlySearchFilters(f) }
+              : tab === "smartprospect"
               ? { preview: spSearchBody(f, 100), job_search: "same filters, paged with scroll_id" }
               : { preview: apolloPeoplePreviewParams(f, 100), job_company_search: companySearchParams(f, 1), job_people_search: peopleSearchPasses(f).map((pf) => peopleSearchParams(pf, ["<qualified company ids>"], 1)) }, null, 2)}</pre>
           </details>

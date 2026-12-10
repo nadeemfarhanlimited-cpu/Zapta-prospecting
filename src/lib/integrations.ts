@@ -1,12 +1,15 @@
 import { q, q1 } from "./db";
 import { decryptSecret } from "./crypto";
 
-export type ProviderId = "apollo" | "smartprospect" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "anthropic";
+export type ProviderId = "apollo" | "smartprospect" | "instantly" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "anthropic" | "openai" | "gemini";
 
 export const PROVIDERS: Record<ProviderId, { label: string; kind: string; envKey?: string; description: string; docs: string }> = {
-  anthropic: { label: "Claude (Anthropic)", kind: "AI", envKey: "ANTHROPIC_API_KEY", description: "Interprets natural-language ICPs into structured filters.", docs: "https://docs.claude.com" },
+  anthropic: { label: "Claude (Anthropic)", kind: "AI", envKey: "ANTHROPIC_API_KEY", description: "Interprets natural-language ICPs into structured filters. Used first when it works; otherwise ICP Studio falls back to GPT or Gemini.", docs: "https://platform.claude.com/settings/keys" },
+  openai: { label: "ChatGPT (OpenAI)", kind: "AI", envKey: "OPENAI_API_KEY", description: "Alternative ICP interpreter. Paste an OpenAI API key (platform.openai.com → API keys). Model is optional (default gpt-4.1-mini).", docs: "https://platform.openai.com/api-keys" },
+  gemini: { label: "Gemini (Google)", kind: "AI", envKey: "GEMINI_API_KEY", description: "Alternative ICP interpreter with a free tier. Create a key at Google AI Studio (aistudio.google.com → Get API key). Model is optional (default gemini-2.5-flash).", docs: "https://aistudio.google.com/app/apikey" },
   apollo: { label: "Apollo", kind: "Data source", envKey: "APOLLO_API_KEY", description: "Company search, people search, job postings and contact enrichment. People API Search needs a master API key.", docs: "https://docs.apollo.io" },
   smartprospect: { label: "SmartProspect (Smartlead)", kind: "Data source", description: "Smartlead's lead database. Uses your Smartlead API key — no separate key. Contact search is free; finding a verified email costs 1 SmartProspect credit (only when a valid email is found).", docs: "https://api.smartlead.ai/api-reference/smart-prospect" },
+  instantly: { label: "Instantly SuperSearch", kind: "Data source", envKey: "INSTANTLY_API_KEY", description: "Instantly's lead database (SuperSearch). Used in Search Builder to preview and compare leads against other sources. Use an API v2 key from Instantly → Settings → Integrations → API keys with SuperSearch scope (supersearch_enrichments:read or all:read).", docs: "https://developer.instantly.ai/api-reference/supersearchenrichment/preview-leads-from-supersearch" },
   growme: { label: "Growme Organic", kind: "Enrichment", envKey: "GROWME_API_KEY", description: "Growme API (myapiconnect.com): company enrichment by domain, company name → domain, and email/phone extraction from websites. Paste the api_key from Growme → API / Webhooks. Use Test to see the live response. CSV import of Growme exports also works.", docs: "https://www.growmeorganic.com" },
   salesnav: { label: "LinkedIn Sales Navigator", kind: "Data source", description: "Disabled. Only an authorized LinkedIn partner integration may be connected — no scraping, cookies or browser automation.", docs: "https://learn.microsoft.com/linkedin/sales/" },
   millionverifier: { label: "MillionVerifier", kind: "Email verification", envKey: "MILLIONVERIFIER_API_KEY", description: "Single-email verification API v3. Results are cached to avoid re-spending credits.", docs: "https://developer.millionverifier.com" },
