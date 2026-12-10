@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { pool, q, q1, tx } from "../db";
 import { coerceFilters, validateForRun, type IcpFilters } from "../icp/schema";
-import { providerReady } from "../integrations";
+import { providerReady, searchReady } from "../integrations";
 import { companyFromApollo, companyFromSmartProspect, contactFromApollo, contactFromSmartProspect, type CompanyInput, type ContactInput } from "../mappers";
 import * as sp from "../providers/smartprospect";
 import { requiredContactLocations } from "../providers/smartprospect-params";
@@ -80,7 +80,7 @@ const icpInterpretation: Handler = async ({ job, f }) => {
   const issues = validateForRun(f);
   if (issues.length) throw new ProviderError("icp", 0, issues.join(" "), false);
   const src = sourceOf(job);
-  const ready = await providerReady(src);
+  const ready = await searchReady(src);
   const label = src === "smartprospect" ? "SmartProspect" : "Apollo";
   if (!ready.ready) throw new ProviderError(src, 0, `${label} is required for live discovery: ${ready.reason}`, false);
   await bump(job.id, "icp_interpretation", { processed: 1, passed: 1 });

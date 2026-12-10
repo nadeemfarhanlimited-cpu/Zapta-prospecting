@@ -57,3 +57,20 @@ export function peopleSearchPasses(f: IcpFilters): IcpFilters[] {
   return [f];
 }
 
+
+/** People search across all companies (no company ids) for the Search Builder preview. Person + company filters in one request. */
+export function apolloPeoplePreviewParams(f: IcpFilters, perPage = 100) {
+  const p: Record<string, unknown> = { page: 1, per_page: perPage };
+  if (f.titles.required.length) p.person_titles = f.titles.required;
+  p.include_similar_titles = f.include_similar_titles;
+  if (f.seniorities.required.length && !f.titles.required.length) p.person_seniorities = f.seniorities.required;
+  if (f.titles.excluded.length) p.person_not_titles = f.titles.excluded;
+  const locs = apolloLocations(f);
+  if (locs.length) p.organization_locations = locs;
+  if (f.contact_locations.required.length) p.person_locations = f.contact_locations.required;
+  const { min, max, state } = f.employee_range;
+  if (state === "required" && (min != null || max != null)) p.organization_num_employees_ranges = [`${min ?? 1},${max ?? 1000000}`];
+  const kw = [...f.industries.required, ...f.subindustries.required, ...f.company_keywords.required];
+  if (kw.length) p.q_keywords = kw.slice(0, 3).join(" OR ");
+  return p;
+}

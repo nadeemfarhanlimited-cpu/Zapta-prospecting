@@ -59,3 +59,23 @@ export async function setIntegrationStatus(p: ProviderId, status: string, error:
     [p, status, error],
   );
 }
+
+/** Shallow-merge keys into an integration's config (creates the row if missing). */
+export async function mergeIntegrationConfig(p: ProviderId, patch: Record<string, unknown>) {
+  await q(
+    `insert into integrations(provider, enabled, config) values ($1, true, $2::jsonb)
+     on conflict (provider) do update set config = integrations.config || excluded.config`,
+    [p, JSON.stringify(patch)],
+  );
+}
+
+/** Whether a provider can be used to SEARCH (Apollo's Free plan blocks API search even with a valid key). */
+export async function searchReady(p: ProviderId): Promise<{ ready: boolean; reason?: string }> {
+  const r = await providerReady(p);
+  if (!r.ready) return { ready: false, reason: r.reason };
+  const caps = (r.config.capabilities ?? {}) as { people_search?: boolean };
+  const row = p === "apollo" ? await q1<{ status: string; last_error: string | null }>("select status, last_error from integrations where provider = 'apollo'") : null;
+  const blockedByError = row?.status === "error" && /Free plan|API_INACCESSIBLE/i.test(row.last_error ?? "");
+  if (p === "apollo" && (caps.people_search === false || blockedByError)) return { ready: false, reason: "Free plan: Apollo blocks API search. Needs a paid plan + master key" };
+  return { ready: true };
+}

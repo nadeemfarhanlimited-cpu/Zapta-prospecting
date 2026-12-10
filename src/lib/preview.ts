@@ -1,0 +1,138 @@
+// Live "first 100 records" preview for Search Builder. Server-only.
+// Each source is asked for up to 100 records that match the ICP, mapped into one common row shape,
+// so the user can see exactly what a job would pull before spending any credits.
+import type { IcpFilters } from "./icp/schema";
+import { q } from "./db";
+import { normState, normCountry } from "./normalize";
+import { searchReady } from "./integrations";
+import { spSearchRaw } from "./providers/smartprospect";
+import { spSearchBody } from "./providers/smartprospect-params";
+import { apolloPeoplePreviewParams, apolloPeoplePreview } from "./providers/apollo";
+
+export type PreviewSource = "smartprospect" | "apollo" | "database";
+
+export type PreviewRow = {
+  name: string; title: string; seniority: string; company: string; domain: string;
+  city: string; state: string; country: string; industry: string; headcount: string;
+  linkedin: string; email: string; email_status: string; origin: string;
+};
+
+export type PreviewResult = {
+  source: PreviewSource; total: number | null; rows: PreviewRow[];
+  request?: unknown; error?: string; blocked?: boolean; note?: string;
+};
+
+const s = (v: unknown) => (v == null ? "" : String(v).trim());
+const blank: PreviewRow = { name: "", title: "", seniority: "", company: "", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "" };
+
+function shortError(e: unknown): { text: string; blocked: boolean } {
+  const m = (e as Error)?.message ?? String(e);
+  if (/API_INACCESSIBLE|not included in your Free plan|ACCESS_DENIED/i.test(m))
+    return { text: "Your Apollo plan doesn't allow search through the API (Free plan). Upgrade to any paid Apollo plan and use a master API key.", blocked: true };
+  if (/HTTP 401|invalid api key|unauthor/i.test(m)) return { text: "The API key was rejected. Re-enter it in Source Integrations.", blocked: true };
+  if (/HTTP 429|rate limit/i.test(m)) return { text: "The provider is rate-limiting requests. Wait a minute and try again.", blocked: false };
+  return { text: m.replace(/^\w+: /, "").slice(0, 240), blocked: false };
+}
+
+async function smartprospect(f: IcpFilters, limit: number): Promise<PreviewResult> {
+  const r = await searchReady("smartprospect");
+  if (!r.ready) return { source: "smartprospect", total: null, rows: [], error: r.reason, blocked: true };
+  const body = spSearchBody(f, limit);
+  try {
+    const { contacts, total } = await spSearchRaw(body);
+    const rows = contacts.map((c) => {
+      const co = (c.company ?? {}) as Record<string, unknown>;
+      return {
+        ...blank,
+        name: s(c.fullName) || [s(c.firstName), s(c.lastName)].filter(Boolean).join(" "),
+        title: s(c.title), seniority: s(c.level), company: s(co.name), domain: s(co.website).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, ""),
+        city: s(c.city), state: s(c.state), country: s(c.country), industry: s(c.subIndustry) || s(c.industry), headcount: s(c.companyHeadCount),
+        linkedin: s(c.linkedin), email: "", email_status: "found on job run (1 credit if valid)", origin: "SmartProspect",
+      };
+    });
+    return { source: "smartprospect", total, rows, request: body, note: "Search is free. Emails are looked up only when you run a job." };
+  } catch (e) {
+    const { text, blocked } = shortError(e);
+    return { source: "smartprospect", total: null, rows: [], request: body, error: text, blocked };
+  }
+}
+
+async function apollo(f: IcpFilters, limit: number): Promise<PreviewResult> {
+  const r = await searchReady("apollo");
+  if (!r.ready) return { source: "apollo", total: null, rows: [], error: r.reason, blocked: true };
+  const params = apolloPeoplePreviewParams(f, limit);
+  try {
+    const { people, total } = await apolloPeoplePreview(params);
+    const rows = people.map((p) => {
+      const o = (p.organization ?? {}) as Record<string, unknown>;
+      return {
+        ...blank,
+        name: s(p.name) || [s(p.first_name), s(p.last_name) || s(p.last_name_obfuscated)].filter(Boolean).join(" "),
+        title: s(p.title), seniority: s(p.seniority), company: s(o.name), domain: s(o.primary_domain) || s(o.website_url).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, ""),
+        city: s(p.city), state: s(p.state), country: s(p.country), industry: s(o.industry), headcount: s(o.estimated_num_employees),
+        linkedin: s(p.linkedin_url), email: "", email_status: p.has_email ? "available (enrich to reveal)" : "", origin: "Apollo",
+      };
+    });
+    return { source: "apollo", total, rows, request: params, note: "People search uses no Apollo credits. Revealing emails does, and only happens on a job run." };
+  } catch (e) {
+    const { text, blocked } = shortError(e);
+    return { source: "apollo", total: null, rows: [], request: params, error: text, blocked };
+  }
+}
+
+/** Records you already own (CSV imports, Growme Organic exports, earlier jobs), matched against the ICP. */
+async function database(f: IcpFilters, limit: number, origins: string[]): Promise<PreviewResult> {
+  const where: string[] = [], args: unknown[] = [];
+  const $ = (v: unknown) => { args.push(v); return `$${args.length}`; };
+  const like = (xs: string[]) => xs.map((x) => `%${x.toLowerCase()}%`);
+  const lower = (xs: string[]) => [...new Set(xs.map((x) => x.toLowerCase()))];
+
+  const titleReq = [...f.titles.required, ...f.seniorities.required.map((x) => (x === "c_suite" ? "chief" : x.replace(/_/g, " ")))];
+  if (titleReq.length) where.push(`(lower(coalesce(c.title,'')) like any(${$(like(titleReq))}) or lower(coalesce(c.seniority,'')) = any(${$(f.seniorities.required)}))`);
+  if (f.titles.excluded.length) where.push(`not (lower(coalesce(c.title,'')) like any(${$(like(f.titles.excluded))}))`);
+
+  const ind = [...f.industries.required, ...f.subindustries.required, ...f.company_keywords.required];
+  if (ind.length) where.push(`(lower(coalesce(co.industry,'')||' '||coalesce(co.subindustry,'')||' '||coalesce(co.name,'')||' '||array_to_string(co.keywords,' ')) like any(${$(like(ind))}))`);
+  const indEx = [...f.industries.excluded, ...f.company_keywords.excluded, ...f.excluded_company_types];
+  if (indEx.length) where.push(`not (lower(coalesce(co.industry,'')||' '||coalesce(co.subindustry,'')) like any(${$(like(indEx))}))`);
+
+  const loc = (vals: string[], person: string, hq: string) => { if (!vals.length) return; const p = $(lower(vals)); where.push(`(lower(coalesce(c.${person},'')) = any(${p}) or lower(coalesce(co.${hq},'')) = any(${p}))`); };
+  loc(f.states.required.flatMap((x) => [x, normState(x) ?? x]), "state", "hq_state");
+  const isUS = (x: string) => /^(us|usa|u\.s\.a?\.?|united states( of america)?)$/i.test(x.trim());
+  loc(f.countries.required.flatMap((x) => (isUS(x) ? [x, "USA", "US", "United States", "United States of America"] : [x, normCountry(x) ?? x])), "country", "hq_country");
+  loc(f.cities.required, "city", "hq_city");
+
+  const { min, max, state } = f.employee_range;
+  if (state === "required" && min != null) where.push(`coalesce(co.employee_count, co.employee_max, co.employee_min, 2147483647) >= ${$(min)}`);
+  if (state === "required" && max != null) where.push(`coalesce(co.employee_count, co.employee_min, 0) <= ${$(max)}`);
+  if (origins.length) where.push(`c.data_source = any(${$(origins)})`);
+  where.push(`c.email_status <> all(${$(["invalid", "disposable"])})`);
+
+  const w = where.length ? `where ${where.join(" and ")}` : "";
+  try {
+    const total = Number((await q<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id = c.company_id ${w}`, args))[0]?.n ?? 0);
+    const rs = await q<Record<string, unknown>>(
+      `select c.first_name, c.last_name, c.title, c.seniority, c.job_level, c.email, c.email_status, c.linkedin_url, c.city, c.state, c.country, c.data_source,
+              co.name company, co.domain, co.industry, co.subindustry, co.employee_count, co.employee_min, co.employee_max, co.hq_state, co.hq_country
+         from contacts c left join companies co on co.id = c.company_id ${w}
+        order by (c.email_status = 'valid') desc, c.usage_status = 'Used', c.updated_at desc limit ${Math.min(limit, 500)}`, args);
+    const rows = rs.map((r) => ({
+      ...blank,
+      name: [s(r.first_name), s(r.last_name)].filter(Boolean).join(" "), title: s(r.title), seniority: s(r.job_level) || s(r.seniority),
+      company: s(r.company), domain: s(r.domain), city: s(r.city), state: s(r.state) || s(r.hq_state), country: s(r.country) || s(r.hq_country),
+      industry: s(r.subindustry) || s(r.industry),
+      headcount: r.employee_count != null ? s(r.employee_count) : r.employee_min != null ? `${s(r.employee_min)}–${s(r.employee_max) || "+"}` : "",
+      linkedin: s(r.linkedin_url), email: s(r.email), email_status: s(r.email_status), origin: s(r.data_source),
+    }));
+    return { source: "database", total, rows, note: "Records you already own: CSV imports (including Growme Organic exports) and earlier jobs. No credits used." };
+  } catch (e) {
+    return { source: "database", total: null, rows: [], error: shortError(e).text };
+  }
+}
+
+export async function previewSource(source: PreviewSource, f: IcpFilters, opts: { limit?: number; origins?: string[] } = {}): Promise<PreviewResult> {
+  const limit = Math.max(1, Math.min(100, opts.limit ?? 100));
+  if (source === "smartprospect") return smartprospect(f, limit);
+  if (source === "apollo") return apollo(f, limit);
+  return database(f, limit, opts.origins ?? []);
+}

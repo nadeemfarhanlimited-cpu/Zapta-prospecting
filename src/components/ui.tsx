@@ -18,7 +18,7 @@ const TONES: Record<string, string> = {
 };
 const STATUS_TONE: Record<string, string> = {
   completed: "green", qualified: "green", valid: "green", approved: "green", ok: "green", sent: "green", pass: "green", people_searched: "green", Used: "blue",
-  running: "blue", queued: "gray", pending: "gray", unverified: "gray", Unused: "gray", configured: "teal", review: "amber", catch_all: "amber", unknown: "amber",
+  running: "blue", queued: "gray", pending: "gray", unverified: "gray", Unused: "gray", configured: "teal", limited: "amber", review: "amber", catch_all: "amber", unknown: "amber",
   paused: "amber", retrying: "amber", open: "amber", failed: "red", rejected: "red", invalid: "red", error: "red", cancelled: "gray", disposable: "red",
   not_configured: "gray", disabled: "gray", no_email: "gray", skipped: "gray", discovered: "gray",
 };

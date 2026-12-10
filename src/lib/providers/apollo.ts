@@ -1,7 +1,7 @@
 import type { IcpFilters } from "../icp/schema";
 import { companySearchParams, peopleSearchParams } from "./apollo-params";
-export { apolloLocations, companySearchParams, peopleSearchParams, peopleSearchPasses } from "./apollo-params";
-import { getSecret, providerReady } from "../integrations";
+export { apolloLocations, companySearchParams, peopleSearchParams, peopleSearchPasses, apolloPeoplePreviewParams } from "./apollo-params";
+import { getSecret, providerReady, mergeIntegrationConfig } from "../integrations";
 import { providerFetch, recordUsage, ProviderError } from "./http";
 
 // Official Apollo REST API — https://docs.apollo.io
@@ -73,14 +73,31 @@ export async function enrichPeople(ids: string[]) {
   return ((res.matches as (ApolloPerson | null)[]) ?? []).filter((m): m is ApolloPerson => !!m && !!m.id);
 }
 
-export async function testApollo(): Promise<string> {
-  const res = await call("/auth/health", "GET", {});
-  if (res.is_logged_in === false) throw new Error("API key rejected");
-  // People API Search needs a master key; probe it with a 1-row search so missing permission surfaces now.
-  try {
-    await call("/mixed_people/api_search", "POST", { per_page: 1, page: 1, person_titles: ["owner"] });
-  } catch (e) {
-    throw new Error(`Key accepted, but searching is blocked: ${(e as Error).message}. Searching needs a paid Apollo plan and a master API key.`);
-  }
-  return "Connected. Company search, people search and enrichment available.";
+/** Search Builder preview: one page of people across all companies. People API Search costs 0 credits. */
+export async function apolloPeoplePreview(params: Record<string, unknown>) {
+  const res = await call("/mixed_people/api_search", "POST", params);
+  return { people: ((res.people as ApolloPerson[]) ?? []), total: Number(res.total_entries ?? (res.pagination as { total_entries?: number })?.total_entries ?? 0) };
 }
+
+/** True when Apollo refused the endpoint because of the account's plan (not a bad key or a network problem). */
+export const isPlanBlocked = (e: unknown) => /API_INACCESSIBLE|not included in your Free plan|ENDPOINT_ACCESS_DENIED|HTTP 403/i.test((e as Error)?.message ?? "");
+
+/** Checks the key, then which features the plan allows. Throws a short, readable message on failure. */
+export async function testApollo(): Promise<string> {
+  try {
+    const res = await call("/auth/health", "GET", {});
+    if (res.is_logged_in === false) throw new Error("rejected");
+  } catch (e) {
+    if (/rejected|HTTP 401|HTTP 403/i.test((e as Error).message)) throw new Error("Apollo rejected this API key. Copy it again from Apollo → Settings → Integrations → API.");
+    throw new Error(`Couldn't reach Apollo: ${(e as Error).message.replace(/^apollo: /, "").slice(0, 160)}`);
+  }
+  let peopleSearch = true;
+  try { await call("/mixed_people/api_search", "POST", { per_page: 1, page: 1, person_titles: ["owner"] }); }
+  catch (e) { if (isPlanBlocked(e)) peopleSearch = false; else throw new Error(`Key works, but the people-search check failed: ${(e as Error).message.replace(/^apollo: /, "").slice(0, 160)}`); }
+  await mergeIntegrationConfig("apollo", { capabilities: { people_search: peopleSearch, checked_at: new Date().toISOString() } });
+  if (!peopleSearch) throw new PlanLimitedError("Key works, but your Apollo plan (Free) doesn't include search through the API. Apollo is skipped as a data source until you upgrade to any paid plan and use a master API key. Other sources still work.");
+  return "Connected. People search, company search and enrichment are available.";
+}
+
+/** A test outcome that is not a failure of the key: the account's plan limits what the API may do. */
+export class PlanLimitedError extends Error {}
