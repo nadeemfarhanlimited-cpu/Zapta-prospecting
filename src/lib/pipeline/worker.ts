@@ -45,6 +45,12 @@ export async function setJobStatus(jobId: string, action: "pause" | "resume" | "
   if (action === "cancel") return q("update search_jobs set status='cancelled', finished_at=now(), updated_at=now() where id=$1 and status not in ('completed','cancelled')", [jobId]);
   // retry: failed/cancelled/completed jobs resume from the first unfinished stage; the failed stage restarts from its checkpoint.
   await q("update job_steps set status='pending' where job_id=$1 and status in ('failed','running')", [jobId]);
+  // a job that found nobody searches again from scratch (filters may have been fixed since, or the source was down)
+  const found = await q1<{ n: number }>("select count(*)::int n from job_people where job_id=$1", [jobId]);
+  if (!found?.n) {
+    await q(`update job_steps set status='pending', finished_at=null, cursor='{}'::jsonb, processed=0, passed=0, rejected=0 where job_id=$1
+             and stage not in ('icp_interpretation') and exists (select 1 from search_jobs where id=$1 and status in ('completed','failed','cancelled'))`, [jobId]);
+  }
   // a completed job re-opens people stages so companies approved in review get picked up
   await q(`update job_steps set status='pending', finished_at=null where job_id=$1 and status in ('completed','skipped')
            and stage in ('decision_makers','contact_enrichment','normalization','deduplication','email_verification','qualification','human_review','storage_export')
@@ -92,7 +98,19 @@ const spDiscovery: Handler = async ({ job, f, o, step }) => {
   const pageNo = Number(step.cursor.page ?? 1);
   const companies = Number(step.cursor.companies ?? 0);
   if (companies >= o.max_companies) return { done: true, note: `Reached company limit (${o.max_companies}).` };
-  const { contacts, scrollId, total } = await sp.spSearch(f, (step.cursor.scroll as string) ?? null, 100);
+  // Page 1: match filter values to SmartProspect's own spelling, and widen step by step if nothing matches.
+  // The chosen request is kept in the cursor so every later page uses exactly the same search.
+  let body = step.cursor.body as Record<string, unknown> | undefined;
+  if (pageNo === 1 && !body) {
+    const { spSearchBody } = await import("../providers/smartprospect-params");
+    const resolved = await sp.spResolveBody(spSearchBody(f, 100));
+    for (const n of resolved.notes) await log(job.id, "company_discovery", "info", `Filter matched: ${n}`);
+    const probe = await sp.spSearchWiden({ ...resolved.body, limit: 1 });
+    body = probe.body;
+    for (const w of probe.widened) await log(job.id, "company_discovery", "warn", `SmartProspect found nothing with the exact filters, so the search was widened: ${w}. Your ICP rules are still applied to every contact.`);
+    await log(job.id, "company_discovery", "info", `SmartProspect reports ${probe.total.toLocaleString()} matching contacts.`, { request: body });
+  }
+  const { contacts, scrollId, total } = await sp.spSearch(f, (step.cursor.scroll as string) ?? null, 100, body);
   let newCompanies = 0, people = 0, noDomain = 0, overCap = 0, dup = 0;
   for (const c of contacts) {
     const company = companyFromSmartProspect(c);
@@ -115,8 +133,8 @@ const spDiscovery: Handler = async ({ job, f, o, step }) => {
   if (overCap) reasons["over company/contact limits"] = overCap;
   if (dup) reasons["duplicate in this job"] = dup;
   await bump(job.id, "company_discovery", { processed: contacts.length, passed: people, rejected: noDomain + overCap + dup, reasons });
-  await saveCursor(job.id, "company_discovery", { page: pageNo + 1, scroll: scrollId, companies: companies + newCompanies, total_entries: total });
-  if (pageNo === 1 && !contacts.length) await log(job.id, "company_discovery", "warn", "SmartProspect returned 0 contacts for these filters. Use Search Builder → Check match count to see which filter removes everything.", { request: (await import("../providers/smartprospect-params")).spSearchBody(f, 100) });
+  await saveCursor(job.id, "company_discovery", { page: pageNo + 1, scroll: scrollId, companies: companies + newCompanies, total_entries: total, body });
+  if (pageNo === 1 && !contacts.length) await log(job.id, "company_discovery", "warn", "SmartProspect returned 0 contacts even after widening the search. Open Search Builder → SmartProspect tab → “Check filters” to see which filter removes everything.", { request: body });
   const done = !contacts.length || !scrollId || pageNo >= 50 || companies + newCompanies >= o.max_companies;
   return { done, note: done ? `${companies + newCompanies} companies discovered via SmartProspect (${total.toLocaleString()} matching contacts in database).` : undefined };
 };

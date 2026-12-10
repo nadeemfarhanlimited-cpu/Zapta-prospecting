@@ -252,7 +252,7 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
   useEffect(() => { load(tab); }, [tab, pid, dbOrigins]); // eslint-disable-line react-hooks/exhaustive-deps
   const current = cache[keyOf(tab)] ?? null;
 
-  type Diag = { request: Record<string, unknown>; results: { label: string; total: number | null; error?: string; sample?: Record<string, string>[] }[] };
+  type Diag = { request: Record<string, unknown>; notes?: string[]; results: { label: string; total: number | null; error?: string; sample?: Record<string, string>[] }[] };
   const [diag, setDiag] = useState<Diag | null>(null), [diagBusy, setDiagBusy] = useState(false);
   async function checkCount() {
     setDiagBusy(true); setDiag(null); setErr(null);
@@ -409,6 +409,7 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
               <div><div className="font-medium">Which filter removes everything?</div><div className="text-xs text-slate-500">Counts matches with each filter removed, one at a time. Free.</div></div>
               <button className="btn-ghost shrink-0" disabled={diagBusy} onClick={checkCount}>{diagBusy ? "Checking…" : "Check filters"}</button>
             </div>
+            {diag?.notes && diag.notes.length > 0 && <ul className="mt-3 list-disc space-y-0.5 pl-5 text-xs text-slate-600">{diag.notes.map((n) => <li key={n}>{n}</li>)}</ul>}
             {diag && (
               <table className="mt-3 w-full">
                 <thead><tr className="bg-slate-50"><th className="th">Search</th><th className="th text-right">Matches</th><th className="th">Example results</th></tr></thead>

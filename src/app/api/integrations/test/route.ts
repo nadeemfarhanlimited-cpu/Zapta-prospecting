@@ -27,7 +27,7 @@ const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
   instantly: testInstantly,
 };
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 export const POST = handler("admin", async (req, user) => {
   const { provider } = (await req.json()) as { provider: ProviderId };
   const t = TESTS[provider];

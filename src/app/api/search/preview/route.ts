@@ -3,7 +3,7 @@ import { q1 } from "@/lib/db";
 import { coerceFilters } from "@/lib/icp/schema";
 import { previewSource, type PreviewSource } from "@/lib/preview";
 
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 /** First 100 records a source returns for an ICP (or for unsaved filters), mapped to one row shape. No email credits are spent. */
 export const POST = handler("operator", async (req) => {

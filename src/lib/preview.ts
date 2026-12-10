@@ -5,7 +5,7 @@ import type { IcpFilters } from "./icp/schema";
 import { q } from "./db";
 import { normState, normCountry } from "./normalize";
 import { searchReady } from "./integrations";
-import { spSearchRaw } from "./providers/smartprospect";
+import { spResolveBody, spSearchWiden } from "./providers/smartprospect";
 import { spSearchBody } from "./providers/smartprospect-params";
 import { apolloPeoplePreviewParams, apolloPeoplePreview } from "./providers/apollo";
 import { instantlyPreview } from "./providers/instantly";
@@ -40,9 +40,12 @@ function shortError(e: unknown): { text: string; blocked: boolean } {
 async function smartprospect(f: IcpFilters, limit: number): Promise<PreviewResult> {
   const r = await searchReady("smartprospect");
   if (!r.ready) return { source: "smartprospect", total: null, rows: [], error: r.reason, blocked: true };
-  const body = spSearchBody(f, limit);
+  let body: Record<string, unknown> = spSearchBody(f, limit);
   try {
-    const { contacts, total } = await spSearchRaw(body);
+    const resolved = await spResolveBody(body);
+    const { contacts, total, body: used, widened } = await spSearchWiden(resolved.body);
+    body = used;
+    const notes = [...resolved.notes, ...widened.map((w) => `Nothing matched exactly, so the search was widened: ${w}`)];
     const rows = contacts.map((c) => {
       const co = (c.company ?? {}) as Record<string, unknown>;
       return {
@@ -53,7 +56,7 @@ async function smartprospect(f: IcpFilters, limit: number): Promise<PreviewResul
         linkedin: s(c.linkedin), email: "", email_status: "found on job run (1 credit if valid)", origin: "SmartProspect",
       };
     });
-    return { source: "smartprospect", total, rows, request: body, note: "Search is free. Emails are looked up only when you run a job." };
+    return { source: "smartprospect", total, rows, request: body, note: ["Search is free. Emails are looked up only when you run a job.", ...notes].join(" · ") };
   } catch (e) {
     const { text, blocked } = shortError(e);
     return { source: "smartprospect", total: null, rows: [], request: body, error: text, blocked };
