@@ -19,7 +19,7 @@ export async function middleware(req: NextRequest) {
     },
   });
   const { data } = await sb.auth.getUser();
-  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/worker") || path.startsWith("/api/health") || path === "/setup";
+  const isPublic = path.startsWith("/login") || path.startsWith("/auth") || path.startsWith("/api/worker") || path.startsWith("/api/hooks/") || path.startsWith("/api/health") || path === "/setup";
   if (!data.user && !isPublic) {
     if (path.startsWith("/api/")) return NextResponse.json({ error: "Not signed in" }, { status: 401 });
     return NextResponse.redirect(new URL("/login", req.url));

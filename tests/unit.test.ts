@@ -207,3 +207,25 @@ describe("SmartProspect", async () => {
     expect(contactFromSmartProspect(rec, null).email).toBeNull();
   });
 });
+
+describe("extraction agent helpers", () => {
+  it("scores sources: blocked = 0, bigger + more complete wins", async () => {
+    const { scoreSource } = await import("@/lib/agent/recommend");
+    const row = (o: Record<string, string>) => ({ name: "a", title: "t", seniority: "", company: "c", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "", ...o });
+    const full = row({ domain: "x.com", linkedin: "li", industry: "RE", headcount: "50", state: "TX" });
+    const a = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(full) });
+    const b = scoreSource({ source: "instantly", total: 300, rows: Array(100).fill(row({})) });
+    const c = scoreSource({ source: "apollo", total: null, rows: [], error: "plan", blocked: true });
+    expect(a.score).toBeGreaterThan(b.score);
+    expect(c.score).toBe(0);
+    expect(a.coverage.domain).toBe(100);
+  });
+  it("reads Growme facts by key name and flattens webhook payloads", async () => {
+    const { growmeFacts } = await import("@/lib/providers/growme");
+    expect(growmeFacts({ state: true, data: { company: { Domain: "acme.com", phone_number: "+1 555", industry: "Real Estate" }, contacts: [{ email: "a@acme.com" }] } }))
+      .toMatchObject({ domain: "acme.com", phone: "+1 555", industry: "Real Estate", emails: ["a@acme.com"] });
+    const { hookRows } = await import("@/lib/growme-hook");
+    expect(hookRows([{ first_name: "A", company: { name: "Acme" } }])).toEqual([{ "first name": "A", "company name": "Acme" }]);
+    expect(hookRows({ leads: [{ email: "x@y.com" }, { email: "z@y.com" }] })).toHaveLength(2);
+  });
+});

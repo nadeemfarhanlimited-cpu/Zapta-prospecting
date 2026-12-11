@@ -27,7 +27,7 @@ export type PreviewResult = {
 const s = (v: unknown) => (v == null ? "" : String(v).trim());
 const blank: PreviewRow = { name: "", title: "", seniority: "", company: "", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "" };
 
-function shortError(e: unknown): { text: string; blocked: boolean } {
+export function shortError(e: unknown): { text: string; blocked: boolean } {
   const m = (e as Error)?.message ?? String(e);
   if (/API_INACCESSIBLE|not included in your Free plan|ACCESS_DENIED/i.test(m))
     return { text: "Your Apollo plan doesn't allow search through the API (Free plan). Upgrade to any paid Apollo plan and use a master API key.", blocked: true };
@@ -107,8 +107,12 @@ async function instantly(f: IcpFilters, limit: number): Promise<PreviewResult> {
   }
 }
 
-/** Records you already own (CSV imports, Growme Organic exports, earlier jobs), matched against the ICP. */
-async function database(f: IcpFilters, limit: number, origins: string[]): Promise<PreviewResult> {
+/**
+ * SQL filter for records you already own (CSV imports, Growme Organic exports, earlier jobs).
+ * A field the record doesn't have (no state, no headcount, no country) counts as "unknown" and the record stays in;
+ * only a value that contradicts the ICP removes it. Growme exports often lack state/headcount, so this keeps them visible.
+ */
+export function databaseWhere(f: IcpFilters, origins: string[], opts: { excludeExtracted?: boolean } = {}) {
   const where: string[] = [], args: unknown[] = [];
   const $ = (v: unknown) => { args.push(v); return `$${args.length}`; };
   const like = (xs: string[]) => xs.map((x) => `%${x.toLowerCase()}%`);
@@ -119,11 +123,16 @@ async function database(f: IcpFilters, limit: number, origins: string[]): Promis
   if (f.titles.excluded.length) where.push(`not (lower(coalesce(c.title,'')) like any(${$(like(f.titles.excluded))}))`);
 
   const ind = [...f.industries.required, ...f.subindustries.required, ...f.company_keywords.required];
-  if (ind.length) where.push(`(lower(coalesce(co.industry,'')||' '||coalesce(co.subindustry,'')||' '||coalesce(co.name,'')||' '||array_to_string(co.keywords,' ')) like any(${$(like(ind))}))`);
+  if (ind.length) where.push(`(lower(coalesce(co.industry,'')||' '||coalesce(co.subindustry,'')||' '||coalesce(co.name,'')||' '||coalesce(array_to_string(co.keywords,' '),'')) like any(${$(like(ind))}))`);
   const indEx = [...f.industries.excluded, ...f.company_keywords.excluded, ...f.excluded_company_types];
   if (indEx.length) where.push(`not (lower(coalesce(co.industry,'')||' '||coalesce(co.subindustry,'')) like any(${$(like(indEx))}))`);
 
-  const loc = (vals: string[], person: string, hq: string) => { if (!vals.length) return; const p = $(lower(vals)); where.push(`(lower(coalesce(c.${person},'')) = any(${p}) or lower(coalesce(co.${hq},'')) = any(${p}))`); };
+  // location: pass when it matches, or when the record has no value for that field at all (unknown)
+  const loc = (vals: string[], person: string, hq: string) => {
+    if (!vals.length) return;
+    const p = $(lower(vals));
+    where.push(`(lower(coalesce(c.${person},'')) = any(${p}) or lower(coalesce(co.${hq},'')) = any(${p}) or (nullif(c.${person},'') is null and nullif(co.${hq},'') is null))`);
+  };
   loc(f.states.required.flatMap((x) => [x, normState(x) ?? x]), "state", "hq_state");
   const isUS = (x: string) => /^(us|usa|u\.s\.a?\.?|united states( of america)?)$/i.test(x.trim());
   loc(f.countries.required.flatMap((x) => (isUS(x) ? [x, "USA", "US", "United States", "United States of America"] : [x, normCountry(x) ?? x])), "country", "hq_country");
@@ -134,8 +143,12 @@ async function database(f: IcpFilters, limit: number, origins: string[]): Promis
   if (state === "required" && max != null) where.push(`coalesce(co.employee_count, co.employee_min, 0) <= ${$(max)}`);
   if (origins.length) where.push(`c.data_source = any(${$(origins)})`);
   where.push(`c.email_status <> all(${$(["invalid", "disposable"])})`);
+  if (opts.excludeExtracted) where.push("not exists (select 1 from extraction_run_contacts x where x.contact_id = c.id)");
+  return { where: where.length ? `where ${where.join(" and ")}` : "", args };
+}
 
-  const w = where.length ? `where ${where.join(" and ")}` : "";
+async function database(f: IcpFilters, limit: number, origins: string[]): Promise<PreviewResult> {
+  const { where: w, args } = databaseWhere(f, origins);
   try {
     const total = Number((await q<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id = c.company_id ${w}`, args))[0]?.n ?? 0);
     const rs = await q<Record<string, unknown>>(
@@ -151,7 +164,7 @@ async function database(f: IcpFilters, limit: number, origins: string[]): Promis
       headcount: r.employee_count != null ? s(r.employee_count) : r.employee_min != null ? `${s(r.employee_min)}–${s(r.employee_max) || "+"}` : "",
       linkedin: s(r.linkedin_url), email: s(r.email), email_status: s(r.email_status), origin: s(r.data_source),
     }));
-    return { source: "database", total, rows, note: "Records you already own: CSV imports (including Growme Organic exports) and earlier jobs. No credits used." };
+    return { source: "database", total, rows, note: "Records you already own: CSV imports, Growme Organic exports/webhook and earlier runs. Rows missing state, country or headcount are kept as \"unknown\". No credits used." };
   } catch (e) {
     return { source: "database", total: null, rows: [], error: shortError(e).text };
   }

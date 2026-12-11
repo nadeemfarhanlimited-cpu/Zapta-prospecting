@@ -3,6 +3,7 @@ import type { ExportRecord } from "./csv/export";
 
 export type ExportFilters = {
   job_id?: string | null;
+  run_id?: string | null;            // extraction agent run
   qualified_only?: boolean;          // only contacts that passed ICP qualification (in the job, or in any job)
   review_status?: ("pending" | "approved" | "rejected")[];
   email_status?: string[];
@@ -20,6 +21,7 @@ export function exportWhere(f: ExportFilters): { where: string; params: unknown[
   const add = (sql: string, v: unknown) => { p.push(v); w.push(sql.replace("?", `$${p.length}`)); };
   if (f.job_id) add("exists (select 1 from job_people jp where jp.contact_id = c.id and jp.job_id = ?" + (f.qualified_only ? " and jp.state = 'qualified')" : ")"), f.job_id);
   else if (f.qualified_only) w.push("exists (select 1 from job_people jp where jp.contact_id = c.id and jp.state = 'qualified')");
+  if (f.run_id) add("exists (select 1 from extraction_run_contacts x where x.contact_id = c.id and x.run_id = ?)", f.run_id);
   if (f.review_status?.length) add("c.review_status = any(?)", f.review_status);
   if (f.email_status?.length) add("c.email_status = any(?)", f.email_status);
   if (f.usage_status?.length) add("c.usage_status = any(?)", f.usage_status);

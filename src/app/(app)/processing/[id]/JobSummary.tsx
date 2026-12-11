@@ -59,7 +59,7 @@ export default function JobSummary({ jobId, status, steps, people, profileId }: 
         {saved > 0 && <Link className="btn-primary" href={`/contacts?job=${jobId}`}>See the {saved} saved contact{saved === 1 ? "" : "s"}</Link>}
         {saved > 0 && <Link className="btn-ghost" href={`/export?job_id=${jobId}&qualified_only=0&email_status=&usage_status=`}>Export everything from this job</Link>}
         {profileId && top.some(([, v]) => v.fix && v.fix !== "limits") && <Link className="btn-ghost" href={`/icp?id=${profileId}`}>Edit ICP rules</Link>}
-        {profileId && top.some(([, v]) => v.fix === "limits") && <Link className="btn-ghost" href={`/search?profile=${profileId}`}>Raise limits &amp; run again</Link>}
+        {profileId && top.some(([, v]) => v.fix === "limits") && <Link className="btn-ghost" href={`/search/advanced?profile=${profileId}`}>Raise limits &amp; run again</Link>}
       </div>
     </div>
   );

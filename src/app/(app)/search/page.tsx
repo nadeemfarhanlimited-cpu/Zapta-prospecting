@@ -1,20 +1,19 @@
 import { PageHeader } from "@/components/ui";
 import { q } from "@/lib/db";
 import { providerReady, searchReady } from "@/lib/integrations";
-import SearchBuilder from "./SearchBuilder";
-import type { IcpFilters } from "@/lib/icp/schema";
+import ExtractionAgent from "./ExtractionAgent";
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ profile?: string }> }) {
   const { profile } = await searchParams;
-  const profiles = await q<{ id: string; name: string; raw_text: string; filters: IcpFilters; version: number }>("select id, name, raw_text, filters, version from icp_profiles order by updated_at desc limit 200");
+  const profiles = await q<{ id: string; name: string; raw_text: string; recommended_source: null; source_scores: null; scored_at: string | null }>(
+    "select id, name, raw_text, recommended_source, source_scores, scored_at from icp_profiles order by updated_at desc limit 200");
   const ready: Record<string, { ready: boolean; reason?: string }> = {};
   for (const p of ["apollo", "smartprospect", "instantly"] as const) ready[p] = await searchReady(p);
-  for (const p of ["millionverifier", "smartlead"] as const) { const r = await providerReady(p); ready[p] = { ready: r.ready, reason: r.reason }; }
-  const origins = (await q<{ data_source: string }>("select distinct data_source from contacts where data_source is not null order by 1 limit 30")).map((r) => r.data_source);
+  for (const p of ["millionverifier", "growme", "smartlead"] as const) { const r = await providerReady(p); ready[p] = { ready: r.ready, reason: r.reason }; }
   return (
     <>
-      <PageHeader title="Search Builder" subtitle="Check your ICP filters, preview the first 100 records from each source, then launch an extraction job." />
-      <SearchBuilder profiles={profiles} initialId={profile} ready={ready} origins={origins} />
+      <PageHeader title="Search Builder" subtitle="Pick an ICP, let the agent pick the best source, and extract. Duplicates are skipped automatically." />
+      <ExtractionAgent profiles={profiles} ready={ready} initialId={profile} />
     </>
   );
 }

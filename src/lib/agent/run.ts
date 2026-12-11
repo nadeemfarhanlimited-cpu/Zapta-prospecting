@@ -1,0 +1,391 @@
+// Extraction Agent: pulls an ICP from one source page by page, skips anything already in the database,
+// optionally spends credits on emails, verifies with MillionVerifier and fills gaps with Growme.
+// Each tick does as much as fits in its time budget and saves a cursor, so a run can be resumed any time.
+import { pool, q, q1, tx } from "../db";
+import { coerceFilters, type IcpFilters } from "../icp/schema";
+import { providerReady, searchReady } from "../integrations";
+import { companyFromApollo, companyFromSmartProspect, contactFromApollo, contactFromSmartProspect, type CompanyInput, type ContactInput } from "../mappers";
+import { clean, nameDomainKey, normCompanyName, normCountry, normDomain, normEmail, normLinkedIn, normPersonName, normPhone, normState, normTitle, seniorityFromTitle } from "../normalize";
+import { qualifyCompany, qualifyContact } from "../qualify";
+import { suppressionReason, upsertCompany, upsertContact } from "../store";
+import { applyVerification, verifyWithCache } from "../verify";
+import { databaseWhere, shortError } from "../preview";
+import * as sp from "../providers/smartprospect";
+import { spSearchBody } from "../providers/smartprospect-params";
+import * as apollo from "../providers/apollo";
+import { apolloPeoplePreviewParams } from "../providers/apollo-params";
+import { instantlyImportProgress, instantlyListLeads, instantlyPreview, instantlyStartImport } from "../providers/instantly";
+import { callGrowme, growmeFacts, growmeOk } from "../providers/growme";
+import { employeesFromText } from "../mappers";
+
+export type RunSource = "smartprospect" | "apollo" | "instantly" | "database";
+export type RunMode = "free" | "credits";
+export type Run = {
+  id: string; name: string; icp_profile_id: string | null; filters: IcpFilters; source: RunSource; mode: RunMode; verify: boolean; growme_fill: boolean;
+  max_new: number | null; status: string; cursor: Record<string, unknown>; stats: Stats; error: string | null; created_at: string; finished_at: string | null;
+};
+export type Stats = {
+  available?: number | null; pages?: number; fetched?: number; new?: number; merged?: number; skipped_existing?: number; skipped_icp?: number;
+  no_domain?: number; emails_found?: number; credits?: number; verified?: Record<string, number>; growme_filled?: number; owned?: number; log?: string[];
+};
+
+type Rec = { recordId: string; company: CompanyInput | null; contact: ContactInput; raw: unknown; apolloId?: string };
+
+const STAT_KEYS = ["pages", "fetched", "new", "merged", "skipped_existing", "skipped_icp", "no_domain", "emails_found", "credits", "growme_filled", "owned"] as const;
+
+/* ───────────── run lifecycle ───────────── */
+
+export async function createRun(a: { name: string; icpProfileId: string | null; filters: IcpFilters; source: RunSource; mode: RunMode; verify: boolean; growmeFill: boolean; maxNew: number | null; userId: string | null }) {
+  if (a.source === "apollo" && !(await searchReady("apollo")).ready) throw new Error("Apollo search isn't available on your current Apollo plan. Pick another source.");
+  if (a.source === "smartprospect" && !(await searchReady("smartprospect")).ready) throw new Error("SmartProspect isn't connected (it uses your Smartlead API key).");
+  if (a.source === "instantly" && !(await searchReady("instantly")).ready) throw new Error("Instantly isn't connected. Add the API key in Source Integrations.");
+  if (a.verify && !(await providerReady("millionverifier")).ready) throw new Error("MillionVerifier isn't configured. Add its API key in Source Integrations, or turn verification off.");
+  if (a.growmeFill && !(await providerReady("growme")).ready) throw new Error("Growme isn't configured. Add its API key in Source Integrations, or turn gap filling off.");
+  const r = await q1<{ id: string }>(
+    `insert into extraction_runs(name, icp_profile_id, filters, source, mode, verify, growme_fill, max_new, created_by, stats)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
+    [a.name, a.icpProfileId, JSON.stringify(a.filters), a.source, a.mode, a.verify, a.growmeFill, a.maxNew, a.userId, JSON.stringify({ log: [] })],
+  );
+  return r!.id;
+}
+
+export async function getRun(id: string) {
+  const r = await q1<Run>("select * from extraction_runs where id=$1", [id]);
+  if (r) r.filters = coerceFilters(r.filters);
+  return r;
+}
+
+export async function setRunStatus(id: string, action: "pause" | "resume" | "cancel") {
+  if (action === "pause") return q("update extraction_runs set status='paused', updated_at=now() where id=$1 and status='running'", [id]);
+  if (action === "resume") return q("update extraction_runs set status='running', error=null, locked_until=null, updated_at=now() where id=$1 and status in ('paused','failed')", [id]);
+  return q("update extraction_runs set status='cancelled', finished_at=now(), updated_at=now() where id=$1 and status in ('running','paused','failed')", [id]);
+}
+
+async function addStats(id: string, d: Partial<Record<(typeof STAT_KEYS)[number], number>> & { verified?: Record<string, number>; log?: string; available?: number | null }) {
+  const run = await q1<{ stats: Stats }>("select stats from extraction_runs where id=$1", [id]);
+  const s: Stats = { ...(run?.stats ?? {}) };
+  for (const k of STAT_KEYS) if (d[k]) s[k] = (s[k] ?? 0) + d[k]!;
+  if (d.verified) { s.verified = { ...(s.verified ?? {}) }; for (const [k, v] of Object.entries(d.verified)) s.verified[k] = (s.verified[k] ?? 0) + v; }
+  if (d.available !== undefined) s.available = d.available;
+  if (d.log) s.log = [...(s.log ?? []), `${new Date().toISOString().slice(11, 19)} ${d.log}`].slice(-40);
+  await q("update extraction_runs set stats=$2, updated_at=now() where id=$1", [id, JSON.stringify(s)]);
+  return s;
+}
+const saveCursor = (id: string, cursor: Record<string, unknown>) => q("update extraction_runs set cursor=$2, updated_at=now() where id=$1", [id, JSON.stringify(cursor)]);
+
+/* ───────────── dedupe + ICP check ───────────── */
+
+/** True when this person is already in the database (any source, any earlier run). */
+async function alreadyHave(r: Rec): Promise<boolean> {
+  const email = r.contact.email?.toLowerCase() ?? null;
+  const li = r.contact.linkedin_url;
+  const ndk = nameDomainKey(r.contact.first_name, r.contact.last_name, r.company?.domain ?? null);
+  const hit = await q1(
+    `select 1 from contacts where ($1::text is not null and email_normalized=$1) or ($2::text is not null and linkedin_normalized=$2)
+       or ($3::text is not null and name_domain_key=$3) or ($4::text is not null and apollo_id=$4) limit 1`,
+    [email, li, ndk, r.contact.apollo_id ?? null],
+  );
+  return !!hit;
+}
+
+/** Searches can be widened by the source; the ICP's hard rules are re-applied to every record. Unknown = kept. */
+function fitsIcp(r: Rec, f: IcpFilters): { ok: boolean; reason?: string } {
+  const loose: IcpFilters = { ...f, required_fields: [], hiring_signals: { ...f.hiring_signals, state: "off" } };
+  const co = r.company;
+  const cd = qualifyCompany({
+    name: co?.name ?? null, industry: co?.industry ?? null, subindustry: co?.subindustry ?? null, keywords: co?.keywords ?? [], description: co?.description ?? null,
+    employee_count: co?.employee_count ?? null, employee_min: co?.employee_min ?? null, employee_max: co?.employee_max ?? null,
+    hq_city: co?.hq_city ?? r.contact.city, hq_state: co?.hq_state ?? r.contact.state, hq_country: co?.hq_country ?? r.contact.country, hiring: null,
+  }, loose); // when the source only knows where the person sits, that location stands in for the HQ
+  if (cd.decision === "reject") return { ok: false, reason: cd.reasons[0] };
+  const pd = qualifyContact({
+    title: r.contact.title, seniority: r.contact.seniority, department: r.contact.department, city: r.contact.city, state: r.contact.state, country: r.contact.country,
+    fields: {}, email_status: "valid", suppressed: null, company_decision: cd.decision,
+  }, loose);
+  if (pd.decision === "reject") return { ok: false, reason: pd.reasons[0] };
+  return { ok: true };
+}
+
+async function store(run: Run, r: Rec): Promise<{ contactId: string | null; outcome: string }> {
+  const sup = await suppressionReason(pool(), { email: r.contact.email, domain: r.company?.domain ?? null, companyName: r.company?.normalized_name ?? null, linkedin: r.contact.linkedin_url });
+  if (sup) return { contactId: null, outcome: "suppressed" };
+  return tx(async (c) => {
+    let companyId: string | null = null;
+    if (r.company) companyId = (await upsertCompany(c, r.company, run.source, { providerRecordId: `${run.source}:${r.company.domain ?? r.company.normalized_name ?? r.recordId}`, raw: {}, jobId: null })).id;
+    const out = await upsertContact(c, r.contact, companyId, r.company?.domain ?? null, run.source, { providerRecordId: r.recordId, raw: r.raw, jobId: null });
+    if (out.contactId && out.outcome !== "duplicate_review")
+      await c.query("insert into extraction_run_contacts(run_id, contact_id, outcome) values ($1,$2,$3) on conflict do nothing", [run.id, out.contactId, out.outcome]);
+    return { contactId: out.outcome === "duplicate_review" ? null : out.contactId, outcome: out.outcome };
+  });
+}
+
+/** Filters, dedupes and stores one page. Returns the contacts stored as new (for the email/verify steps). */
+async function ingest(run: Run, recs: Rec[]) {
+  const d = { fetched: recs.length, new: 0, merged: 0, skipped_existing: 0, skipped_icp: 0 };
+  const stored: { contactId: string; rec: Rec }[] = [];
+  const reasons: Record<string, number> = {};
+  for (const r of recs) {
+    if (await capReached(run, d.new)) break;
+    const fit = fitsIcp(r, run.filters);
+    if (!fit.ok) { d.skipped_icp++; const k = (fit.reason ?? "outside ICP").replace(/"[^"]*"/g, "…").slice(0, 60); reasons[k] = (reasons[k] ?? 0) + 1; continue; }
+    if (await alreadyHave(r)) { d.skipped_existing++; continue; }
+    const out = await store(run, r);
+    if (out.outcome === "new" && out.contactId) { d.new++; stored.push({ contactId: out.contactId, rec: r }); }
+    else if (out.outcome === "merged") d.merged++;
+    else d.skipped_existing++;
+  }
+  const top = Object.entries(reasons).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k, v]) => `${v}× ${k}`).join("; ");
+  await addStats(run.id, { ...d, pages: 1, log: `Page: ${d.fetched} fetched → ${d.new} new, ${d.skipped_existing} already in database, ${d.skipped_icp} outside ICP${top ? ` (${top})` : ""}` });
+  return stored;
+}
+
+async function capReached(run: Run, pending = 0) {
+  if (run.max_new == null) return false;
+  const n = await q1<{ n: number }>("select count(*)::int n from extraction_run_contacts where run_id=$1 and outcome in ('new','owned')", [run.id]);
+  return (n?.n ?? 0) + pending >= run.max_new;
+}
+
+/* ───────────── sources ───────────── */
+
+type PageResult = { done: boolean; cursor: Record<string, unknown> };
+
+async function smartprospectPage(run: Run): Promise<PageResult> {
+  const cur = run.cursor;
+  let body = cur.body as Record<string, unknown> | undefined;
+  if (!body) {
+    const resolved = await sp.spResolveBody(spSearchBody(run.filters, 100));
+    const probe = await sp.spSearchWiden({ ...resolved.body, limit: 1 });
+    body = probe.body;
+    await addStats(run.id, { available: probe.total, log: `SmartProspect: ${probe.total.toLocaleString()} matching contacts${probe.widened.length ? ` (search widened: ${probe.widened.join("; ")}; ICP still applied per record)` : ""}.` });
+  }
+  const { contacts, scrollId } = await sp.spSearch(run.filters, (cur.scroll as string) ?? null, 100, body);
+  const recs: Rec[] = [];
+  let noDomain = 0;
+  for (const c of contacts) {
+    const company = companyFromSmartProspect(c);
+    if (!company?.domain) noDomain++;
+    recs.push({ recordId: `smartprospect:${c.id}`, company, contact: contactFromSmartProspect(c), raw: c });
+  }
+  if (noDomain) await addStats(run.id, { no_domain: noDomain });
+  const stored = await ingest(run, recs);
+  if (run.mode === "credits") await spEmails(run, stored);
+  return { done: !contacts.length || !scrollId, cursor: { body, scroll: scrollId } };
+}
+
+async function spEmails(run: Run, stored: { contactId: string; rec: Rec }[]) {
+  const need = stored.filter((s) => s.rec.company?.domain && s.rec.contact.first_name && !s.rec.contact.email);
+  let found = 0, credits = 0;
+  for (let i = 0; i < need.length; i += 10) {
+    const batch = need.slice(i, i + 10);
+    const { results } = await sp.spFindEmails(batch.map((b) => ({ firstName: b.rec.contact.first_name!, lastName: b.rec.contact.last_name ?? "", companyDomain: b.rec.company!.domain! })));
+    for (const res of results) {
+      if (res.status !== "Found" || !res.email_id) continue;
+      if (res.verification_status === "Valid") credits++;
+      const m = batch.find((b) => b.rec.company!.domain!.toLowerCase() === String(res.companyDomain).toLowerCase() && (b.rec.contact.first_name ?? "").toLowerCase() === String(res.firstName).toLowerCase());
+      if (!m) continue;
+      // SmartProspect's own "Valid" is kept unless MillionVerifier is on for this run, which then has the final say
+      if (await setEmail(m.contactId, res.email_id, res.verification_status === "Valid" && !run.verify ? "valid" : null)) found++;
+    }
+  }
+  if (need.length) await addStats(run.id, { emails_found: found, credits, log: `SmartProspect emails: ${found} found for ${need.length} contacts (${credits} credits).` });
+}
+
+/** Sets an email on a stored contact unless another contact already owns it. */
+async function setEmail(contactId: string, email: string, status: string | null) {
+  const e = normEmail(email);
+  if (!e) return false;
+  const taken = await q1("select 1 from contacts where email_normalized=$1 and id<>$2", [e, contactId]);
+  if (taken) return false;
+  await q(`update contacts set email=$2, email_normalized=$2, email_status=coalesce($3, case when email_status='no_email' then 'unverified' else email_status end), updated_at=now() where id=$1`, [contactId, e, status]);
+  await q("update extraction_run_contacts set stage='email_found' where contact_id=$1", [contactId]);
+  return true;
+}
+
+async function apolloPage(run: Run): Promise<PageResult> {
+  const page = Number(run.cursor.page ?? 1);
+  const params = { ...apolloPeoplePreviewParams(run.filters, 100), page };
+  const { people, total } = await apollo.apolloPeoplePreview(params);
+  if (page === 1) await addStats(run.id, { available: total, log: `Apollo: ${total.toLocaleString()} matching people.` });
+  const recs: Rec[] = people.map((p) => {
+    const org = (p.organization ?? {}) as Record<string, unknown>;
+    return { recordId: `apollo:${p.id}`, company: companyFromApollo(org), contact: contactFromApollo(p), raw: p, apolloId: p.id };
+  });
+  const stored = await ingest(run, recs);
+  if (run.mode === "credits") {
+    let found = 0;
+    for (let i = 0; i < stored.length; i += 10) {
+      const batch = stored.slice(i, i + 10).filter((s) => s.rec.apolloId);
+      const matches = await apollo.enrichPeople(batch.map((b) => b.rec.apolloId!));
+      for (const m of matches) {
+        const s = batch.find((b) => b.rec.apolloId === m.id);
+        const c = contactFromApollo(m);
+        if (s && c.email && (await setEmail(s.contactId, c.email, null))) found++;
+      }
+    }
+    if (stored.length) await addStats(run.id, { emails_found: found, log: `Apollo emails: ${found} revealed for ${stored.length} new people.` });
+  }
+  const pages = Math.ceil(total / 100);
+  return { done: !people.length || page >= pages || page >= 500, cursor: { page: page + 1 } };
+}
+
+function recFromInstantly(l: Record<string, unknown>, prefix: string): Rec {
+  const p = (l.payload ?? {}) as Record<string, unknown>;
+  const name = clean(l.fullName) ?? clean(l.full_name);
+  const [fn, ...ln] = (name ?? "").split(" ");
+  const first = normPersonName(l.first_name ?? l.firstName ?? fn), last = normPersonName(l.last_name ?? l.lastName ?? (ln.join(" ") || null));
+  const loc = String(l.location ?? p.location ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  const companyName = clean(l.company_name ?? l.companyName);
+  const domain = normDomain(l.company_domain ?? l.website ?? p.website ?? p.companyWebsite);
+  const title = normTitle(l.job_title ?? l.jobTitle ?? p.jobTitle);
+  const industry = clean(p.industry ?? p.companyIndustry);
+  return {
+    recordId: `${prefix}:${String(l.id ?? l.email ?? JSON.stringify(l).slice(0, 80))}`,
+    company: companyName || domain ? {
+      name: companyName, normalized_name: companyName ? normCompanyName(companyName) ?? companyName.toLowerCase() : null, domain, website: domain ? clean(l.website) ?? domain : null,
+      phone: null, linkedin_url: null, industry, subindustry: null, keywords: [], description: null,
+      employee_count: employeesFromText(clean(p.companyHeadCount ?? p.employees ?? null)), hq_city: null, hq_state: null, hq_country: null, apollo_id: null,
+    } : null,
+    contact: {
+      first_name: first, last_name: last, title, seniority: seniorityFromTitle(title), job_level: null, department: null, headline: null, summary: null,
+      email: normEmail(l.email), phone: normPhone(l.phone), linkedin_url: normLinkedIn(l.linkedIn ?? l.linkedin ?? p.linkedIn ?? p.linkedin),
+      city: loc.length >= 3 ? loc[0] : null, state: loc.length >= 2 ? normState(loc[loc.length - 2]) : null, country: loc.length ? normCountry(loc[loc.length - 1]) : null, apollo_id: null,
+    },
+    raw: l,
+  };
+}
+
+async function instantlyPage(run: Run): Promise<PageResult> {
+  if (run.mode === "free") {
+    const { leads, total } = await instantlyPreview(run.filters);
+    await addStats(run.id, { available: total, log: `Instantly: ${total?.toLocaleString() ?? "?"} matches; free mode can only take the first 100 (no paging in Instantly's preview).` });
+    await ingest(run, leads.map((l) => recFromInstantly(l, "instantly-preview")));
+    return { done: true, cursor: {} };
+  }
+  // credits: import into an Instantly list once, wait for enrichment, then page the list.
+  let listId = run.cursor.list_id as string | undefined;
+  if (!listId) {
+    const left = run.max_new ?? 1_000_000;
+    const started = await instantlyStartImport(run.filters, left, `Zapta ${run.name}`.slice(0, 100));
+    listId = started.listId;
+    await addStats(run.id, { log: `Instantly import started into list ${listId} (Instantly skips leads you already own). Waiting for email enrichment…` });
+    return { done: false, cursor: { list_id: listId } };
+  }
+  const prog = await instantlyImportProgress(listId);
+  if (prog.inProgress) {
+    await addStats(run.id, { log: `Instantly still enriching: ${prog.done ?? "?"} of ${prog.total ?? "?"}.` });
+    return { done: false, cursor: { ...run.cursor, waiting: true } };
+  }
+  const { items, next } = await instantlyListLeads(listId, (run.cursor.after as string) ?? null, 100);
+  const stored = await ingest(run, items.map((l) => recFromInstantly(l, "instantly")));
+  if (stored.some((s) => s.rec.contact.email)) await addStats(run.id, { emails_found: stored.filter((s) => s.rec.contact.email).length });
+  return { done: !items.length || !next, cursor: { list_id: listId, after: next } };
+}
+
+/** Records you already own: link the next batch that matches the ICP and was never extracted before. */
+async function databasePage(run: Run): Promise<PageResult> {
+  const { where, args } = databaseWhere(run.filters, [], { excludeExtracted: true });
+  if (!run.cursor.counted) {
+    const n = await q1<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id=c.company_id ${where}`, args);
+    await addStats(run.id, { available: n?.n ?? 0, log: `Central Database: ${(n?.n ?? 0).toLocaleString()} matching records not extracted before.` });
+  }
+  const left = run.max_new == null ? 500 : Math.max(0, run.max_new - ((run.stats.owned ?? 0) + (run.stats.new ?? 0)));
+  const ids = await q<{ id: string }>(`select c.id from contacts c left join companies co on co.id=c.company_id ${where} order by (c.email_status='valid') desc, c.created_at limit ${Math.min(500, left)}`, args);
+  for (const r of ids) await q("insert into extraction_run_contacts(run_id, contact_id, outcome) values ($1,$2,'owned') on conflict do nothing", [run.id, r.id]);
+  await addStats(run.id, { owned: ids.length, fetched: ids.length, pages: 1 });
+  return { done: ids.length < 500 || !left, cursor: { counted: true } };
+}
+
+/* ───────────── after-pass: Growme gap filling + MillionVerifier ───────────── */
+
+async function growmeFill(run: Run, budgetEnd: number) {
+  const rows = await q<{ id: string; name: string | null; domain: string | null }>(
+    `select distinct co.id, co.name, co.domain from extraction_run_contacts x join contacts c on c.id=x.contact_id join companies co on co.id=c.company_id
+      where x.run_id=$1 and (co.domain is null or co.phone is null or co.industry is null)
+        and not coalesce((co.field_provenance->>'growme_checked')::boolean, false) limit 40`, [run.id]).catch(() => [] as { id: string; name: string | null; domain: string | null }[]);
+  let filled = 0, done = 0;
+  for (const co of rows) {
+    if (Date.now() > budgetEnd) break;
+    done++;
+    try {
+      let domain = co.domain;
+      if (!domain && co.name) {
+        const r = await callGrowme("convert-company-names", co.name);
+        if (growmeOk(r)) domain = normDomain(growmeFacts(r).domain);
+      }
+      const facts = domain ? await callGrowme("enrich-company", domain).then((r) => (growmeOk(r) ? growmeFacts(r) : null)) : null;
+      const upd = await q(
+        `update companies set domain=coalesce(domain,$2), phone=coalesce(phone,$3), industry=coalesce(industry,$4), employee_count=coalesce(employee_count,$5),
+           field_provenance = field_provenance || '{"growme_checked":true}'::jsonb, updated_at=now() where id=$1 returning (domain is not null) d`,
+        [co.id, domain, normPhone(facts?.phone), facts?.industry ?? null, employeesFromText(facts?.employees ?? null)]);
+      if (upd.length && (domain !== co.domain || facts?.phone || facts?.industry)) filled++;
+    } catch (e) {
+      await q(`update companies set field_provenance = field_provenance || '{"growme_checked":true}'::jsonb where id=$1`, [co.id]);
+      await addStats(run.id, { log: `Growme: ${shortError(e).text}` });
+      if (/rejected|HTTP 4/.test((e as Error).message)) break;
+    }
+  }
+  if (filled) await addStats(run.id, { growme_filled: filled, log: `Growme filled missing domain/phone/industry for ${filled} companies.` });
+  return done;
+}
+
+async function verifyPass(run: Run, budgetEnd: number) {
+  const rows = await q<{ id: string; email_normalized: string }>(
+    `select c.id, c.email_normalized from extraction_run_contacts x join contacts c on c.id=x.contact_id
+      where x.run_id=$1 and c.email_normalized is not null and c.email_status in ('unverified','error') limit 60`, [run.id]);
+  const tally: Record<string, number> = {};
+  let done = 0;
+  for (const r of rows) {
+    if (Date.now() > budgetEnd) break;
+    const v = await verifyWithCache(r.email_normalized, 90);
+    if (v.status === "unverified") break; // MillionVerifier not available
+    done++;
+    await applyVerification(r.id, v.status);
+    await q("update extraction_run_contacts set stage='verified' where run_id=$1 and contact_id=$2", [run.id, r.id]);
+    tally[v.status] = (tally[v.status] ?? 0) + 1;
+  }
+  if (Object.keys(tally).length) await addStats(run.id, { verified: tally, log: `MillionVerifier: ${Object.entries(tally).map(([k, v]) => `${v} ${k}`).join(", ")}.` });
+  return done;
+}
+
+/* ───────────── tick ───────────── */
+
+export async function tickRun(id: string, budgetMs = 240_000): Promise<Run | null> {
+  const end = Date.now() + budgetMs;
+  const pageMargin = Math.min(60_000, budgetMs * 0.25), afterMargin = Math.min(20_000, budgetMs * 0.1);
+  const locked = await q1<{ id: string }>(
+    `update extraction_runs set locked_until = now() + make_interval(secs => $2) where id=$1 and status='running'
+       and (locked_until is null or locked_until < now()) returning id`, [id, Math.ceil(budgetMs / 1000) + 30]);
+  if (!locked) return getRun(id);
+  try {
+    for (;;) {
+      const run = await getRun(id);
+      if (!run || run.status !== "running") break;
+      const phase = (run.cursor.phase as string) ?? "extract";
+      if (phase === "extract") {
+        if (await capReached(run)) { await saveCursor(id, { ...run.cursor, phase: "after" }); await addStats(id, { log: `Reached the limit of ${run.max_new} new contacts.` }); continue; }
+        if (Date.now() > end - pageMargin) break;
+        const fn = { smartprospect: smartprospectPage, apollo: apolloPage, instantly: instantlyPage, database: databasePage }[run.source];
+        const r = await fn(run);
+        await saveCursor(id, r.done ? { ...r.cursor, phase: "after" } : r.cursor);
+        if (r.cursor.waiting) break; // Instantly enrichment in progress: next tick checks again
+        continue;
+      }
+      // after-pass: keep going while there is Growme/verification work left
+      if (Date.now() > end - afterMargin) break;
+      const did = (run.growme_fill ? await growmeFill(run, end - afterMargin) : 0) + (run.verify ? await verifyPass(run, end - afterMargin) : 0);
+      if (!did) {
+        await addStats(id, { log: "Run finished." });
+        await q("update extraction_runs set status='completed', finished_at=now(), updated_at=now() where id=$1 and status='running'", [id]);
+        break;
+      }
+    }
+  } catch (e) {
+    const { text, blocked } = shortError(e);
+    await addStats(id, { log: `Error: ${text}` });
+    await q(`update extraction_runs set status=$2, error=$3, updated_at=now() where id=$1`, [id, blocked ? "failed" : "running", text]);
+    if (!blocked) await q("update extraction_runs set locked_until = now() + interval '20 seconds' where id=$1", [id]); // short back-off, then the next tick retries
+    return getRun(id);
+  }
+  await q("update extraction_runs set locked_until=null where id=$1", [id]);
+  return getRun(id);
+}
