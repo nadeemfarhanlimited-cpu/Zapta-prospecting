@@ -51,7 +51,7 @@ beforeAll(() => {
     if (u.pathname.endsWith("/supersearch-enrichment/list-1")) { instProgress++; return json(instProgress < 2 ? { in_progress: true, done: 1, total: 3 } : { in_progress: false, exists: true }); }
     if (u.pathname.endsWith("/leads/list")) {
       const lead = (id: string, f: string, l: string, e: string) => ({ id, email: e, first_name: f, last_name: l, job_title: "Property Manager", company_name: "Inst PM", company_domain: e.split("@")[1], payload: { location: "Austin, Texas, United States" } });
-      return json(!body.starting_after ? { items: [lead("i1", "Ivy", "Ng", "ivy@instpm.com"), lead("i2", "Rita", "Gomez", "rita@acmepm.com")], next_starting_after: "i2" } : { items: [lead("i3", "Joe", "Park", "joe@instpm.com")], next_starting_after: null });
+      return json(!body.starting_after ? { items: [{ ...lead("i1", "Ivy", "Ng", "ivy@instpm.com"), payload: { location: "Austin, Texas, United States", mobilePhone: "+1 512 555 0142" } }, lead("i2", "Rita", "Gomez", "rita@acmepm.com")], next_starting_after: "i2" } : { items: [lead("i3", "Joe", "Park", "joe@instpm.com")], next_starting_after: null });
     }
     if (u.host === "myapiconnect.com") return json(u.pathname.endsWith("convert-company-names") ? { data: { domain: "nodomainco.com" } } : { state: true, data: { company: { phone: "+1 512 555 0199", industry: "Real Estate" } } });
     return new Response("not stubbed " + u.pathname, { status: 404 });
@@ -164,9 +164,10 @@ describe("extraction agent", () => {
     expect(run?.stats.skipped_existing).toBe(1); // Rita came back from the capped SmartProspect run
     expect(importLimits).toEqual([3]);           // sized from the free count, never over Instantly's 500k max
     const { fetchExportRecords } = await import("@/lib/exportQuery");
-    expect((await fetchExportRecords({ run_id: id, complete_only: true })).length).toBe(0); // no phone yet → not complete
+    // Ivy's lead carries a mobile number inside payload → picked up; Joe has none → not complete
+    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
     const { pool } = await import("@/lib/db");
-    await pool().query("update companies set phone='+15125550100' where domain='instpm.com'");
-    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email).sort()).toEqual(["ivy@instpm.com", "joe@instpm.com"]);
+    await pool().query("update companies set phone='+15125550100' where domain='instpm.com'"); // a company switchboard doesn't make Joe complete
+    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
   });
 });

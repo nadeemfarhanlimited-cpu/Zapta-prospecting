@@ -209,23 +209,31 @@ describe("SmartProspect", async () => {
 });
 
 describe("extraction agent helpers", () => {
-  it("recommends by complete records (email, phone, title, company, website)", async () => {
+  it("recommends by complete records (name, title, email, personal phone, company, website)", async () => {
     const { scoreSource } = await import("@/lib/agent/recommend");
-    const row = (o: Record<string, string>) => ({ name: "a", title: "t", seniority: "", company: "c", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "", ...o });
+    const row = (o: Record<string, string>) => ({ name: "Ann Lee", title: "t", seniority: "", company: "c", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "", ...o });
     const sp = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(row({ domain: "x.com" })) }, true);
-    const spNoGrowme = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(row({ domain: "x.com" })) }, false);
+    const inst = scoreSource({ source: "instantly", total: 306, rows: Array(50).fill(row({ domain: "x.com" })) }, true);
     const db = scoreSource({ source: "database", total: 300, rows: Array(100).fill(row({ domain: "x.com", email: "a@x.com", phone: "+1 555" })) }, false);
     const blocked = scoreSource({ source: "apollo", total: null, rows: [], error: "plan", blocked: true });
-    expect(sp.fields.email.how).toBe("credits");
-    expect(sp.fields.phone.how).toBe("growme");
-    expect(spNoGrowme.fields.phone.how).toBe("none");
-    expect(spNoGrowme.expectedComplete).toBe(0);
+    expect(sp.fields.phone.how).toBe("none");        // SmartProspect has no personal phones → never complete
+    expect(sp.expectedComplete).toBe(0);
+    expect(inst.fields.phone.how).toBe("unknown");   // left out of the estimate until a real run
+    expect(inst.expectedComplete).toBe(153);         // email via credits at half weight
     expect(db.readiness).toBe(100);
     expect(db.expectedComplete).toBe(300);
-    expect(sp.expectedComplete).toBe(10000);
     expect(blocked.score).toBe(0);
-    const hist = scoreSource({ source: "smartprospect", total: 1000, rows: Array(100).fill(row({ domain: "x.com" })) }, true, { runs: 2, records: 200, completePct: 22 });
+    const hist = scoreSource({ source: "instantly", total: 1000, rows: Array(50).fill(row({ domain: "x.com" })) }, true, { runs: 2, records: 200, completePct: 22 });
     expect(hist.readiness).toBe(22);
+  });
+  it("picks every field a provider sends, whatever it's called", async () => {
+    const { pickFields } = await import("@/lib/agent/fields");
+    // Instantly SuperSearch preview shape (real keys seen in production)
+    const p = pickFields({ firstName: "Tiffany", lastName: "Ng", fullName: "Tiffany Ng", jobTitle: "Property Manager", companyName: "Darwin Homes", companyDomain: "darwinhomes.com", linkedIn: "linkedin.com/in/tng", location: "Austin, Texas, United States", companyId: "x", isOwned: false });
+    expect(p).toMatchObject({ first_name: "Tiffany", last_name: "Ng", title: "Property Manager", company: "Darwin Homes", domain: "darwinhomes.com", linkedin: "linkedin.com/in/tng", city: "Austin", state: "Texas", country: "United States" });
+    // nested / alternative spellings
+    const q = pickFields({ email: "a@b.com", payload: { mobile_phone: "+1 512 555 0100", website: "https://b.com" }, company: { name: "B Co", phone: "+1 512 555 0199" } });
+    expect(q).toMatchObject({ email: "a@b.com", phone: "+1 512 555 0100", company_phone: "+1 512 555 0199", company: "B Co", domain: "https://b.com" });
   });
   it("cleans loose provider locations", async () => {
     const { cleanLocation } = await import("@/lib/agent/run");

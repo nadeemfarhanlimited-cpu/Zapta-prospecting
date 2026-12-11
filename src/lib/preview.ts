@@ -10,6 +10,7 @@ import { spSearchBody } from "./providers/smartprospect-params";
 import { apolloPeoplePreviewParams, apolloPeoplePreview } from "./providers/apollo";
 import { instantlyPreview } from "./providers/instantly";
 import { instantlySearchFilters } from "./providers/instantly-params";
+import { pickFields } from "./agent/fields";
 
 export type PreviewSource = "smartprospect" | "apollo" | "instantly" | "database";
 
@@ -93,15 +94,16 @@ async function instantly(f: IcpFilters, limit: number): Promise<PreviewResult> {
   try {
     const { leads, total, redacted, request } = await instantlyPreview(f);
     const rows = leads.slice(0, limit).map((l) => {
-      const parts = s(l.location).split(",").map((x) => x.trim()).filter(Boolean);
+      const p = pickFields(l);
       return {
         ...blank,
-        name: s(l.fullName) || [s(l.firstName), s(l.lastName)].filter(Boolean).join(" "), title: s(l.jobTitle), company: s(l.companyName),
-        city: parts.length >= 3 ? parts[0] : "", state: parts.length >= 2 ? parts[parts.length - 2] : "", country: parts[parts.length - 1] ?? "",
-        linkedin: s(l.linkedIn), email_status: "found on enrichment (Instantly credits)", origin: "Instantly",
+        name: p.full_name || [p.first_name, p.last_name].filter(Boolean).join(" "), title: p.title ?? "", company: p.company ?? "",
+        domain: (p.domain ?? "").replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, ""), phone: p.phone ?? "", email: p.email ?? "",
+        city: p.city ?? "", state: p.state ?? "", country: p.country ?? "", industry: p.industry ?? "", headcount: p.headcount ?? "",
+        linkedin: p.linkedin ?? "", email_status: "found on enrichment (Instantly credits)", origin: "Instantly",
       };
     });
-    return { source: "instantly", total, rows, request, note: `Preview is free. Instantly's preview doesn't return website, industry or headcount; those are filtered in the search itself.${redacted ? ` ${redacted} results hidden by Instantly (plan limit).` : ""}` };
+    return { source: "instantly", total, rows, request, note: `Preview is free (Instantly returns up to 50 here). Emails and phones come only with an Instantly enrichment run (credits).${redacted ? ` ${redacted} results hidden by Instantly (plan limit).` : ""}` };
   } catch (e) {
     const { text, blocked } = shortError(e);
     return { source: "instantly", total: null, rows: [], request: { search_filters: instantlySearchFilters(f) }, error: /HTTP 40[23]/.test(text) ? "Instantly refused the SuperSearch request: the key needs SuperSearch access (supersearch_enrichments:read) and a plan that includes it." : text, blocked: blocked || /HTTP 40[23]/.test(text) };
@@ -154,9 +156,9 @@ async function database(f: IcpFilters, limit: number, origins: string[]): Promis
     const total = Number((await q<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id = c.company_id ${w}`, args))[0]?.n ?? 0);
     const rs = await q<Record<string, unknown>>(
       `select c.first_name, c.last_name, c.title, c.seniority, c.job_level, c.email, c.email_status, c.linkedin_url, c.city, c.state, c.country, c.data_source,
-              coalesce(nullif(c.phone,''), co.phone) phone, co.name company, co.domain, co.industry, co.subindustry, co.employee_count, co.employee_min, co.employee_max, co.hq_state, co.hq_country
+              nullif(c.phone,'') phone, co.name company, co.domain, co.industry, co.subindustry, co.employee_count, co.employee_min, co.employee_max, co.hq_state, co.hq_country
          from contacts c left join companies co on co.id = c.company_id ${w}
-        order by (c.email_normalized is not null and coalesce(c.phone, co.phone) is not null and c.title is not null and co.domain is not null) desc,
+        order by (c.email_normalized is not null and c.phone is not null and c.title is not null and co.domain is not null) desc,
                  (c.email_status = 'valid') desc, c.usage_status = 'Used', c.updated_at desc limit ${Math.min(limit, 500)}`, args);
     const rows = rs.map((r) => ({
       ...blank,

@@ -16,11 +16,12 @@ export type ExportFilters = {
   offset?: number;
 };
 
-/** A record is "complete" when it has every field ZAPTA needs to use it: email (not invalid), phone (person or company),
- *  title, company name and website. Expects contacts as c and companies as co. */
-export const COMPLETE_SQL = `(nullif(c.email_normalized,'') is not null and c.email_status not in ('invalid','disposable','no_email')
-  and coalesce(nullif(c.phone,''), nullif(co.phone,'')) is not null and nullif(c.title,'') is not null
-  and nullif(co.name,'') is not null and nullif(co.domain,'') is not null)`;
+/** A record is "complete" when it has every field ZAPTA requires: first name, last name, title, email (not invalid),
+ *  the person's own phone (a company switchboard doesn't count), company name and website. Location and LinkedIn are optional.
+ *  Expects contacts as c and companies as co. */
+export const COMPLETE_SQL = `(nullif(c.first_name,'') is not null and nullif(c.last_name,'') is not null and nullif(c.title,'') is not null
+  and nullif(c.email_normalized,'') is not null and c.email_status not in ('invalid','disposable','no_email')
+  and nullif(c.phone,'') is not null and nullif(co.name,'') is not null and nullif(co.domain,'') is not null)`;
 
 export function exportWhere(f: ExportFilters): { where: string; params: unknown[] } {
   const w: string[] = [];

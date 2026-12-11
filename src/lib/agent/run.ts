@@ -18,6 +18,8 @@ import { instantlyCount, instantlyImportProgress, instantlyListLeads, instantlyP
 import { ProviderError } from "../providers/http";
 import { callGrowme, growmeFacts, growmeOk } from "../providers/growme";
 import { employeesFromText } from "../mappers";
+import { pickFields } from "./fields";
+import { parseHeadcount } from "../providers/smartprospect-params";
 
 export type RunSource = "smartprospect" | "apollo" | "instantly" | "database";
 export type RunMode = "free" | "credits";
@@ -139,7 +141,8 @@ async function ingest(run: Run, recs: Rec[]) {
   const d = { fetched: recs.length, new: 0, merged: 0, skipped_existing: 0, skipped_icp: 0 };
   const stored: { contactId: string; rec: Rec }[] = [];
   const reasons: Record<string, number> = {};
-  for (const r of recs) {
+  for (const r0 of recs) {
+    const r = fillFromRaw(r0, run.source);
     if (await capReached(run, d.new)) break;
     const fit = fitsIcp(r, run.filters);
     if (!fit.ok) { d.skipped_icp++; const k = (fit.reason ?? "outside ICP").slice(0, 90); reasons[k] = (reasons[k] ?? 0) + 1; continue; }
@@ -234,6 +237,8 @@ async function apolloPage(run: Run): Promise<PageResult> {
       for (const m of matches) {
         const s = batch.find((b) => b.rec.apolloId === m.id);
         const c = contactFromApollo(m);
+        const ph = c.phone ?? normPhone(pickFields(m).phone);
+        if (s && ph) await q("update contacts set phone=coalesce(phone,$2), updated_at=now() where id=$1", [s.contactId, ph]);
         if (s && c.email && (await setEmail(s.contactId, c.email, null))) found++;
       }
     }
@@ -244,35 +249,46 @@ async function apolloPage(run: Run): Promise<PageResult> {
 }
 
 function recFromInstantly(l: Record<string, unknown>, prefix: string): Rec {
-  const p = (l.payload ?? {}) as Record<string, unknown>;
-  const name = clean(l.fullName) ?? clean(l.full_name);
-  const [fn, ...ln] = (name ?? "").split(" ");
-  const first = normPersonName(l.first_name ?? l.firstName ?? fn), last = normPersonName(l.last_name ?? l.lastName ?? (ln.join(" ") || null));
-  const loc = String(l.location ?? p.location ?? "").split(",").map((x) => x.trim()).filter(Boolean);
-  const companyName = clean(l.company_name ?? l.companyName);
-  const domain = normDomain(l.company_domain ?? l.website ?? p.website ?? p.companyWebsite);
-  const title = normTitle(l.job_title ?? l.jobTitle ?? p.jobTitle);
-  const industry = clean(p.industry ?? p.companyIndustry);
-  return {
-    recordId: `${prefix}:${String(l.id ?? l.email ?? JSON.stringify(l).slice(0, 80))}`,
-    company: companyName || domain ? {
-      name: companyName, normalized_name: companyName ? normCompanyName(companyName) ?? companyName.toLowerCase() : null, domain, website: domain ? clean(l.website) ?? domain : null,
-      phone: null, linkedin_url: null, industry, subindustry: null, keywords: [], description: null,
-      employee_count: employeesFromText(clean(p.companyHeadCount ?? p.employees ?? null)), hq_city: null, hq_state: null, hq_country: null, apollo_id: null,
-    } : null,
-    contact: {
-      first_name: first, last_name: last, title, seniority: seniorityFromTitle(title), job_level: null, department: null, headline: null, summary: null,
-      email: normEmail(l.email), phone: normPhone(l.phone), linkedin_url: normLinkedIn(l.linkedIn ?? l.linkedin ?? p.linkedIn ?? p.linkedin),
-      city: loc.length >= 3 ? loc[0] : null, state: loc.length >= 2 ? normState(loc[loc.length - 2]) : null, country: loc.length ? normCountry(loc[loc.length - 1]) : null, apollo_id: null,
-    },
-    raw: l,
-  };
+  return { recordId: `${prefix}:${String(l.id ?? l.email ?? JSON.stringify(l).slice(0, 80))}`, company: null, contact: emptyContact(), raw: l };
+}
+
+const emptyContact = (): ContactInput => ({ first_name: null, last_name: null, title: null, seniority: null, job_level: null, department: null, headline: null, summary: null, email: null, phone: null, linkedin_url: null, city: null, state: null, country: null, apollo_id: null });
+
+/** Every source: fill any field the mapper left empty from whatever the provider actually sent (any spelling, any nesting). */
+export function fillFromRaw(r: Rec, source?: string): Rec {
+  const p = pickFields(r.raw);
+  // SmartProspect / Apollo search results carry masked emails and phones; real ones only come from their paid lookups.
+  if (source === "smartprospect" || source === "apollo") { p.email = null; p.phone = null; p.company_phone = source === "apollo" ? p.company_phone : null; }
+  const c = r.contact;
+  c.first_name ??= normPersonName(p.first_name); c.last_name ??= normPersonName(p.last_name);
+  c.title ??= normTitle(p.title); c.seniority ??= seniorityFromTitle(c.title);
+  c.email ??= normEmail(p.email); c.phone ??= normPhone(p.phone);
+  c.linkedin_url ??= normLinkedIn(p.linkedin ? String(p.linkedin).replace(/^(?!https?:)/, "https://") : null);
+  c.city ??= clean(p.city); c.state ??= normState(p.state); c.country ??= normCountry(p.country);
+  c.department ??= clean(p.department); c.headline ??= clean(p.headline);
+  const domain = normDomain(p.domain);
+  if (!r.company && (p.company || domain)) {
+    r.company = { name: clean(p.company), normalized_name: p.company ? normCompanyName(p.company) ?? p.company.toLowerCase() : null, domain, website: domain ? clean(p.domain) : null,
+      phone: null, linkedin_url: null, industry: null, subindustry: null, keywords: [], description: null, employee_count: null, hq_city: null, hq_state: null, hq_country: null, apollo_id: null };
+  }
+  if (r.company) {
+    const co = r.company;
+    co.name ??= clean(p.company); if (co.name && !co.normalized_name) co.normalized_name = normCompanyName(co.name) ?? co.name.toLowerCase();
+    co.domain ??= domain; co.website ??= domain ? clean(p.domain) : null;
+    co.phone ??= normPhone(p.company_phone); co.linkedin_url ??= normLinkedIn(p.company_linkedin);
+    co.industry ??= clean(p.industry);
+    if (co.employee_count == null && co.employee_min == null && p.headcount) {
+      const h = parseHeadcount(p.headcount); co.employee_min = h.min; co.employee_max = h.max;
+      co.employee_count = h.min != null && h.min === h.max ? h.min : employeesFromText(p.headcount);
+    }
+  }
+  return r;
 }
 
 async function instantlyPage(run: Run): Promise<PageResult> {
   if (run.mode === "free") {
     const { leads, total } = await instantlyPreview(run.filters);
-    await addStats(run.id, { available: total, log: `Instantly: ${total?.toLocaleString() ?? "?"} matches; free mode can only take the first 100 (no paging in Instantly's preview).` });
+    await addStats(run.id, { available: total, log: `Instantly: ${total?.toLocaleString() ?? "?"} matches; free mode can only take the ${leads.length} that Instantly's free preview returns (no paging there).` });
     await ingest(run, leads.map((l) => recFromInstantly(l, "instantly-preview")));
     return { done: true, cursor: {} };
   }

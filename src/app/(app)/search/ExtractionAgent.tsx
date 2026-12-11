@@ -4,20 +4,21 @@ import Link from "next/link";
 import { api } from "@/lib/api-client";
 
 type Src = "smartprospect" | "apollo" | "instantly" | "database";
-type Field = { pct: number; how: "in" | "credits" | "growme" | "none"; note: string };
+type Field = { pct: number; how: "in" | "credits" | "growme" | "unknown" | "none"; note: string };
 type Score = {
   source: Src; label: string; total: number | null; sample: number; blocked: boolean; error?: string; note?: string;
-  fields?: Record<"email" | "phone" | "title" | "company" | "website", Field>; readiness?: number; expectedComplete?: number;
+  fields?: Record<(typeof FIELDS)[number], Field>; readiness?: number; expectedComplete?: number;
   history?: { runs: number; records: number; completePct: number } | null;
   score: number; reasons: string[]; cost: string; freeMode: string;
 };
-const FIELDS = ["email", "phone", "title", "company", "website"] as const;
+const FIELDS = ["name", "title", "email", "phone", "company", "website"] as const;
 const HOW: Record<Field["how"], { label: string; cls: string }> = {
   in: { label: "in data", cls: "bg-emerald-50 text-emerald-700" }, credits: { label: "with credits", cls: "bg-sky-50 text-sky-700" },
-  growme: { label: "via Growme", cls: "bg-violet-50 text-violet-700" }, none: { label: "missing", cls: "bg-red-50 text-red-700" },
+  growme: { label: "via Growme", cls: "bg-violet-50 text-violet-700" }, unknown: { label: "unknown yet", cls: "bg-amber-50 text-amber-800" },
+  none: { label: "not available", cls: "bg-red-50 text-red-700" },
 };
 /** Scores saved before the complete-records update have no field breakdown: ask for a fresh check. */
-const usable = (x: Score[] | null | undefined) => (x && x.every((s) => s.fields || s.blocked) ? x : null);
+const usable = (x: Score[] | null | undefined) => (x && x.every((s) => (s.fields && "name" in s.fields) || s.blocked) ? x : null);
 type Profile = { id: string; name: string; raw_text: string; recommended_source: Src | null; source_scores: Score[] | null; scored_at: string | null };
 type Ready = Record<string, { ready: boolean; reason?: string }>;
 type Stats = { available?: number | null; pages?: number; fetched?: number; new?: number; merged?: number; skipped_existing?: number; skipped_icp?: number; no_domain?: number; emails_found?: number; credits?: number; verified?: Record<string, number>; growme_filled?: number; owned?: number; log?: string[] };
@@ -152,7 +153,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">2 · Best source for this ICP</div>
-            <p className="text-sm text-slate-500">Checks every connected source with free calls. The recommendation goes to the source that gives the most complete records: email, phone, title, company and website.</p>
+            <p className="text-sm text-slate-500">Checks every connected source with free calls. The recommendation goes to the source that gives the most complete records: first + last name, title, email, personal phone, company and website (location and LinkedIn are optional).</p>
           </div>
           <button className="btn-primary" onClick={check} disabled={checking || !pid}>{checking ? "Checking sources…" : scores ? "Check again" : "Find best source"}</button>
         </div>
@@ -178,7 +179,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
           </div>
         )}
         {!scores && <p className="text-sm text-slate-400">Not checked yet for this ICP.</p>}
-        {scores && <p className="mt-2 text-[11px] text-slate-400">&quot;With credits&quot; and &quot;via Growme&quot; are estimates (counted at half weight). After a run with credits, the real complete rate from your earlier runs is used instead.</p>}
+        {scores && <p className="mt-2 text-[11px] text-slate-400">&quot;With credits&quot; and &quot;via Growme&quot; are estimates (counted at half weight); &quot;unknown yet&quot; is left out of the estimate. After a run with credits, the real complete rate from that source replaces the estimate.</p>}
         <p className="mt-3 text-xs text-slate-400">Sales Navigator stays off (no authorized API). Growme has no search API, so Growme data comes in through the Central Database (CSV import or the webhook below).</p>
       </section>
 
@@ -200,15 +201,15 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                   <span className="block text-xs text-slate-400">Cached for 90 days, so the same email is never paid for twice.</span>
                 </Toggle>
                 <Toggle on={growme} set={setGrowme} disabled={!ready.growme?.ready}>
-                  Fill missing website / phone / industry with the Growme API
-                  <span className="block text-xs text-slate-400">Most phones come from here: Growme reads the company phone from its website. Uses enrich-company, name → domain and website extraction.</span>
+                  Fill missing website / company phone / industry with the Growme API
+                  <span className="block text-xs text-slate-400">Fills the company website and the Company Contact (switchboard) column. It can&apos;t find a person&apos;s own phone.</span>
                 </Toggle>
               </div>
             </div>
             <div className="space-y-3">
               <Toggle on={all} set={setAll}>Extract everything that matches (paged automatically)</Toggle>
               {!all && <label className="block text-sm">Stop after <input type="number" min={1} step={100} className="field inline-block w-28" value={cap} onChange={(e) => setCap(Number(e.target.value))} /> new contacts</label>}
-              <p className="text-xs text-slate-500">The agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (email, phone, title, company, website) in the 23-column format.</p>
+              <p className="text-xs text-slate-500">The agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (first + last name, title, email, personal phone, company, website) in the 23-column format.</p>
               <button className="btn-primary" onClick={start}>Start extraction from {LABEL[source]}</button>
             </div>
           </div>
@@ -235,7 +236,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
             {[["Available", st.available], ["New", (st.new ?? 0) + (st.owned ?? 0)], ["Already had", st.skipped_existing], ["Outside ICP", st.skipped_icp],
-              ["With email", detail?.counts.with_email], ["With phone", detail?.counts.with_phone], ["Complete", detail?.counts.complete], ["Credits", st.credits]].map(([k, v]) => (
+              ["With email", detail?.counts.with_email], ["Personal phone", detail?.counts.with_phone], ["Complete", detail?.counts.complete], ["Credits", st.credits]].map(([k, v]) => (
               <div key={String(k)} className="rounded border border-slate-200 p-2"><div className="text-[10px] uppercase tracking-wide text-slate-400">{k}</div><div className="tabular text-lg font-semibold">{fmt(v as number)}</div></div>
             ))}
           </div>
@@ -252,7 +253,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                   <tr key={i} className="border-t border-slate-100">
                     <td className="td text-xs" title={r.complete ? "complete" : "missing a required field"}>{r.complete ? "✓" : "·"}</td>
                     <td className="td text-xs">{[r.first_name, r.last_name].filter(Boolean).join(" ")}</td><td className="td text-xs">{r.title}</td>
-                    <td className="td text-xs">{r.company}</td><td className="td text-xs">{r.domain ?? ""}</td><td className="td text-xs">{r.email ?? ""}</td><td className="td text-xs">{r.phone ?? ""}</td>
+                    <td className="td text-xs">{r.company}</td><td className="td text-xs">{r.domain ?? ""}</td><td className="td text-xs">{r.email ?? ""}</td><td className="td text-xs">{r.phone ?? (r.company_phone ? <span className="text-slate-400" title="company switchboard, doesn't count">{String(r.company_phone)} (co.)</span> : "")}</td>
                   </tr>))}</tbody>
               </table>
             </div>
