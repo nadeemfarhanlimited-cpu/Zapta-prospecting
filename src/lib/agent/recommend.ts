@@ -41,7 +41,6 @@ function fieldsFor(p: PreviewResult, growme: boolean): Record<RequiredField, Fie
   const none = (note: string): FieldReadiness => ({ pct: 0, how: "none", note });
   const best = (...xs: (FieldReadiness | null)[]) => xs.filter((x): x is FieldReadiness => !!x).sort((a, b) => b.pct - a.pct)[0];
   const website = best(has.website ? inData(has.website) : null, growme ? via("growme", has.company, "Growme finds the domain from the company name") : null) ?? none("not in this source");
-  const site = website.how === "in" ? has.website : website.pct;
   // Personal phone only (a company switchboard from Growme doesn't count).
   const phone = has.phone ? inData(has.phone)
     : p.source === "instantly" ? { pct: 0, how: "unknown" as FieldHow, note: "only if Instantly's enrichment finds a direct phone; the first credits run shows the real rate" }
