@@ -5,7 +5,7 @@ import { pool, q, q1, tx } from "../db";
 import { coerceFilters, type IcpFilters } from "../icp/schema";
 import { providerReady, searchReady } from "../integrations";
 import { companyFromApollo, companyFromSmartProspect, contactFromApollo, contactFromSmartProspect, type CompanyInput, type ContactInput } from "../mappers";
-import { clean, nameDomainKey, normCompanyName, normCountry, normDomain, normEmail, normLinkedIn, normPersonName, normPhone, normState, normTitle, seniorityFromTitle } from "../normalize";
+import { CA_PROVINCES, US_STATES, clean, nameDomainKey, normCompanyName, normCountry, normDomain, normEmail, normLinkedIn, normPersonName, normPhone, normState, normTitle, seniorityFromTitle } from "../normalize";
 import { qualifyCompany, qualifyContact } from "../qualify";
 import { suppressionReason, upsertCompany, upsertContact } from "../store";
 import { applyVerification, verifyWithCache } from "../verify";
@@ -14,7 +14,8 @@ import * as sp from "../providers/smartprospect";
 import { spSearchBody } from "../providers/smartprospect-params";
 import * as apollo from "../providers/apollo";
 import { apolloPeoplePreviewParams } from "../providers/apollo-params";
-import { instantlyImportProgress, instantlyListLeads, instantlyPreview, instantlyStartImport } from "../providers/instantly";
+import { instantlyCount, instantlyImportProgress, instantlyListLeads, instantlyPreview, instantlyStartImport, INSTANTLY_MAX_IMPORT } from "../providers/instantly";
+import { ProviderError } from "../providers/http";
 import { callGrowme, growmeFacts, growmeOk } from "../providers/growme";
 import { employeesFromText } from "../mappers";
 
@@ -88,10 +89,24 @@ async function alreadyHave(r: Rec): Promise<boolean> {
   return !!hit;
 }
 
+const KNOWN_STATES = [...Object.values(US_STATES), ...Object.values(CA_PROVINCES)];
+const word = (needle: string, hay: string) => new RegExp(`(^|[^a-z])${needle.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`).test(hay.toLowerCase());
+
+/** Providers write locations loosely ("Austin, Texas Metropolitan Area", "Greater Austin", "TX"). Pull out the real state/city. */
+export function cleanLocation(city: string | null, state: string | null, f: IcpFilters) {
+  const text = [state, city].filter(Boolean).join(" ");
+  let st = normState(state);
+  if (!st || !KNOWN_STATES.includes(st)) st = KNOWN_STATES.find((n) => word(n, text)) ?? st;
+  const ct = f.cities.required.find((c) => city && word(c, city)) ?? city;
+  return { city: ct, state: st };
+}
+
 /** Searches can be widened by the source; the ICP's hard rules are re-applied to every record. Unknown = kept. */
 function fitsIcp(r: Rec, f: IcpFilters): { ok: boolean; reason?: string } {
   const loose: IcpFilters = { ...f, required_fields: [], hiring_signals: { ...f.hiring_signals, state: "off" } };
   const co = r.company;
+  const loc = cleanLocation(r.contact.city, r.contact.state, f);
+  r.contact.city = loc.city; r.contact.state = loc.state;
   const cd = qualifyCompany({
     name: co?.name ?? null, industry: co?.industry ?? null, subindustry: co?.subindustry ?? null, keywords: co?.keywords ?? [], description: co?.description ?? null,
     employee_count: co?.employee_count ?? null, employee_min: co?.employee_min ?? null, employee_max: co?.employee_max ?? null,
@@ -127,7 +142,7 @@ async function ingest(run: Run, recs: Rec[]) {
   for (const r of recs) {
     if (await capReached(run, d.new)) break;
     const fit = fitsIcp(r, run.filters);
-    if (!fit.ok) { d.skipped_icp++; const k = (fit.reason ?? "outside ICP").replace(/"[^"]*"/g, "…").slice(0, 60); reasons[k] = (reasons[k] ?? 0) + 1; continue; }
+    if (!fit.ok) { d.skipped_icp++; const k = (fit.reason ?? "outside ICP").slice(0, 90); reasons[k] = (reasons[k] ?? 0) + 1; continue; }
     if (await alreadyHave(r)) { d.skipped_existing++; continue; }
     const out = await store(run, r);
     if (out.outcome === "new" && out.contactId) { d.new++; stored.push({ contactId: out.contactId, rec: r }); }
@@ -264,10 +279,13 @@ async function instantlyPage(run: Run): Promise<PageResult> {
   // credits: import into an Instantly list once, wait for enrichment, then page the list.
   let listId = run.cursor.list_id as string | undefined;
   if (!listId) {
-    const left = run.max_new ?? 1_000_000;
-    const started = await instantlyStartImport(run.filters, left, `Zapta ${run.name}`.slice(0, 100));
+    // Size the import from the free count so credits are only spent on real matches (Instantly's max per import is 500,000).
+    const available = await instantlyCount(run.filters);
+    const limit = Math.min(available, run.max_new ?? Infinity, INSTANTLY_MAX_IMPORT);
+    if (!limit) { await addStats(run.id, { available, log: "Instantly: no leads match this ICP." }); return { done: true, cursor: {} }; }
+    const started = await instantlyStartImport(run.filters, limit, `Zapta ${run.name}`.slice(0, 100));
     listId = started.listId;
-    await addStats(run.id, { log: `Instantly import started into list ${listId} (Instantly skips leads you already own). Waiting for email enrichment…` });
+    await addStats(run.id, { available, log: `Instantly: ${available.toLocaleString()} matches; importing ${limit.toLocaleString()} into list ${listId} (Instantly skips leads you already own). Waiting for email enrichment…` });
     return { done: false, cursor: { list_id: listId } };
   }
   const prog = await instantlyImportProgress(listId);
@@ -313,6 +331,11 @@ async function growmeFill(run: Run, budgetEnd: number) {
         if (growmeOk(r)) domain = normDomain(growmeFacts(r).domain);
       }
       const facts = domain ? await callGrowme("enrich-company", domain).then((r) => (growmeOk(r) ? growmeFacts(r) : null)) : null;
+      // no phone from enrichment: read the company website for a phone number
+      if (domain && facts && !facts.phone && !co.domain?.includes("linkedin")) {
+        const site = await callGrowme("extract-emails-from-urls", `https://${domain}`).catch(() => null);
+        if (site && growmeOk(site)) facts.phone = growmeFacts(site).phone ?? (JSON.stringify(site).match(/\+?1?[\s.(-]*\d{3}[\s.)-]*\d{3}[\s.-]*\d{4}/)?.[0] ?? null);
+      }
       const upd = await q(
         `update companies set domain=coalesce(domain,$2), phone=coalesce(phone,$3), industry=coalesce(industry,$4), employee_count=coalesce(employee_count,$5),
            field_provenance = field_provenance || '{"growme_checked":true}'::jsonb, updated_at=now() where id=$1 returning (domain is not null) d`,
@@ -380,7 +403,9 @@ export async function tickRun(id: string, budgetMs = 240_000): Promise<Run | nul
       }
     }
   } catch (e) {
-    const { text, blocked } = shortError(e);
+    const { text, blocked: planBlocked } = shortError(e);
+    // A rejected request (4xx other than rate limiting, bad config) won't fix itself: fail the run instead of retrying forever.
+    const blocked = planBlocked || (e instanceof ProviderError && !e.retryable);
     await addStats(id, { log: `Error: ${text}` });
     await q(`update extraction_runs set status=$2, error=$3, updated_at=now() where id=$1`, [id, blocked ? "failed" : "running", text]);
     if (!blocked) await q("update extraction_runs set locked_until = now() + interval '20 seconds' where id=$1", [id]); // short back-off, then the next tick retries

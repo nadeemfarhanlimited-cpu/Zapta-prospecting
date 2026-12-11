@@ -77,3 +77,6 @@ export async function instantlyListLeads(listId: string, startingAfter: string |
   const res = await call("/leads/list", "POST", { list_id: listId, limit, ...(startingAfter ? { starting_after: startingAfter } : {}) });
   return { items: ((res.items as InstantlyListLead[]) ?? []), next: (res.next_starting_after as string) ?? null };
 }
+
+/** Instantly caps one import at 500,000 leads (it fetches up to 2× internally, max 1,000,000). */
+export const INSTANTLY_MAX_IMPORT = 500_000;

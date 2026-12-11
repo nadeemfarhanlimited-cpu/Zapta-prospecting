@@ -209,16 +209,31 @@ describe("SmartProspect", async () => {
 });
 
 describe("extraction agent helpers", () => {
-  it("scores sources: blocked = 0, bigger + more complete wins", async () => {
+  it("recommends by complete records (email, phone, title, company, website)", async () => {
     const { scoreSource } = await import("@/lib/agent/recommend");
     const row = (o: Record<string, string>) => ({ name: "a", title: "t", seniority: "", company: "c", domain: "", city: "", state: "", country: "", industry: "", headcount: "", linkedin: "", email: "", email_status: "", origin: "", ...o });
-    const full = row({ domain: "x.com", linkedin: "li", industry: "RE", headcount: "50", state: "TX" });
-    const a = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(full) });
-    const b = scoreSource({ source: "instantly", total: 300, rows: Array(100).fill(row({})) });
-    const c = scoreSource({ source: "apollo", total: null, rows: [], error: "plan", blocked: true });
-    expect(a.score).toBeGreaterThan(b.score);
-    expect(c.score).toBe(0);
-    expect(a.coverage.domain).toBe(100);
+    const sp = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(row({ domain: "x.com" })) }, true);
+    const spNoGrowme = scoreSource({ source: "smartprospect", total: 20000, rows: Array(100).fill(row({ domain: "x.com" })) }, false);
+    const db = scoreSource({ source: "database", total: 300, rows: Array(100).fill(row({ domain: "x.com", email: "a@x.com", phone: "+1 555" })) }, false);
+    const blocked = scoreSource({ source: "apollo", total: null, rows: [], error: "plan", blocked: true });
+    expect(sp.fields.email.how).toBe("credits");
+    expect(sp.fields.phone.how).toBe("growme");
+    expect(spNoGrowme.fields.phone.how).toBe("none");
+    expect(spNoGrowme.expectedComplete).toBe(0);
+    expect(db.readiness).toBe(100);
+    expect(db.expectedComplete).toBe(300);
+    expect(sp.expectedComplete).toBe(10000);
+    expect(blocked.score).toBe(0);
+    const hist = scoreSource({ source: "smartprospect", total: 1000, rows: Array(100).fill(row({ domain: "x.com" })) }, true, { runs: 2, records: 200, completePct: 22 });
+    expect(hist.readiness).toBe(22);
+  });
+  it("cleans loose provider locations", async () => {
+    const { cleanLocation } = await import("@/lib/agent/run");
+    const { coerceFilters } = await import("@/lib/icp/schema");
+    const f = coerceFilters({ cities: { required: ["Austin"] }, states: { required: ["Texas"] } });
+    expect(cleanLocation("Austin, Texas Metropolitan Area", null, f)).toEqual({ city: "Austin", state: "Texas" });
+    expect(cleanLocation("Greater Austin", "TX", f)).toEqual({ city: "Austin", state: "Texas" });
+    expect(cleanLocation("Dallas", "Texas", f)).toEqual({ city: "Dallas", state: "Texas" });
   });
   it("reads Growme facts by key name and flattens webhook payloads", async () => {
     const { growmeFacts } = await import("@/lib/providers/growme");

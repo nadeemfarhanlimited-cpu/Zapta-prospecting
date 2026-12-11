@@ -16,7 +16,7 @@ export type PreviewSource = "smartprospect" | "apollo" | "instantly" | "database
 export type PreviewRow = {
   name: string; title: string; seniority: string; company: string; domain: string;
   city: string; state: string; country: string; industry: string; headcount: string;
-  linkedin: string; email: string; email_status: string; origin: string;
+  linkedin: string; email: string; email_status: string; origin: string; phone?: string;
 };
 
 export type PreviewResult = {
@@ -77,6 +77,7 @@ async function apollo(f: IcpFilters, limit: number): Promise<PreviewResult> {
         title: s(p.title), seniority: s(p.seniority), company: s(o.name), domain: s(o.primary_domain) || s(o.website_url).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/.*$/, ""),
         city: s(p.city), state: s(p.state), country: s(p.country), industry: s(o.industry), headcount: s(o.estimated_num_employees),
         linkedin: s(p.linkedin_url), email: "", email_status: p.has_email ? "available (enrich to reveal)" : "", origin: "Apollo",
+        phone: s((o.primary_phone as Record<string, unknown> | undefined)?.sanitized_number) || s(o.phone),
       };
     });
     return { source: "apollo", total, rows, request: params, note: "People search uses no Apollo credits. Revealing emails does, and only happens on a job run." };
@@ -153,16 +154,17 @@ async function database(f: IcpFilters, limit: number, origins: string[]): Promis
     const total = Number((await q<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id = c.company_id ${w}`, args))[0]?.n ?? 0);
     const rs = await q<Record<string, unknown>>(
       `select c.first_name, c.last_name, c.title, c.seniority, c.job_level, c.email, c.email_status, c.linkedin_url, c.city, c.state, c.country, c.data_source,
-              co.name company, co.domain, co.industry, co.subindustry, co.employee_count, co.employee_min, co.employee_max, co.hq_state, co.hq_country
+              coalesce(nullif(c.phone,''), co.phone) phone, co.name company, co.domain, co.industry, co.subindustry, co.employee_count, co.employee_min, co.employee_max, co.hq_state, co.hq_country
          from contacts c left join companies co on co.id = c.company_id ${w}
-        order by (c.email_status = 'valid') desc, c.usage_status = 'Used', c.updated_at desc limit ${Math.min(limit, 500)}`, args);
+        order by (c.email_normalized is not null and coalesce(c.phone, co.phone) is not null and c.title is not null and co.domain is not null) desc,
+                 (c.email_status = 'valid') desc, c.usage_status = 'Used', c.updated_at desc limit ${Math.min(limit, 500)}`, args);
     const rows = rs.map((r) => ({
       ...blank,
       name: [s(r.first_name), s(r.last_name)].filter(Boolean).join(" "), title: s(r.title), seniority: s(r.job_level) || s(r.seniority),
       company: s(r.company), domain: s(r.domain), city: s(r.city), state: s(r.state) || s(r.hq_state), country: s(r.country) || s(r.hq_country),
       industry: s(r.subindustry) || s(r.industry),
       headcount: r.employee_count != null ? s(r.employee_count) : r.employee_min != null ? `${s(r.employee_min)}–${s(r.employee_max) || "+"}` : "",
-      linkedin: s(r.linkedin_url), email: s(r.email), email_status: s(r.email_status), origin: s(r.data_source),
+      linkedin: s(r.linkedin_url), email: s(r.email), email_status: s(r.email_status), origin: s(r.data_source), phone: s(r.phone),
     }));
     return { source: "database", total, rows, note: "Records you already own: CSV imports, Growme Organic exports/webhook and earlier runs. Rows missing state, country or headcount are kept as \"unknown\". No credits used." };
   } catch (e) {

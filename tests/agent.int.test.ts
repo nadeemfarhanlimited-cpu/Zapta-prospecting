@@ -23,6 +23,7 @@ const PAGE1 = [
 const PAGE2 = [person("s5", "Al", "Ray", "Property Manager", "Mid Co", "midco.com"), person("s6", "Bo", "King", "Leasing Manager", "Mid Co", "midco.com")];
 const calls: string[] = [];
 let instProgress = 0;
+const importLimits: number[] = [];
 
 beforeAll(() => {
   psql(`drop database if exists ${DB}`); psql(`create database ${DB}`);
@@ -41,7 +42,12 @@ beforeAll(() => {
     }
     if (u.pathname.match(/\/(countries|states|cities|industries|sub-industries)$/)) return json({ data: [{ name: u.searchParams.get("search") }] });
     if (u.host === "api.millionverifier.com") return json({ result: u.searchParams.get("email")?.startsWith("sam") ? "invalid" : "ok", resultcode: 1 });
-    if (u.pathname.endsWith("/enrich-leads-from-supersearch")) return json({ id: "enr1", resource_id: "list-1", resource_type: 2 });
+    if (u.pathname.endsWith("/count-leads-from-supersearch")) return json({ number_of_leads: 3 });
+    if (u.pathname.endsWith("/enrich-leads-from-supersearch")) {
+      importLimits.push(body.limit);
+      if (body.limit > 500000) return new Response(JSON.stringify({ statusCode: 400, error: "limit too high" }), { status: 400 });
+      return json({ id: "enr1", resource_id: "list-1", resource_type: 2 });
+    }
     if (u.pathname.endsWith("/supersearch-enrichment/list-1")) { instProgress++; return json(instProgress < 2 ? { in_progress: true, done: 1, total: 3 } : { in_progress: false, exists: true }); }
     if (u.pathname.endsWith("/leads/list")) {
       const lead = (id: string, f: string, l: string, e: string) => ({ id, email: e, first_name: f, last_name: l, job_title: "Property Manager", company_name: "Inst PM", company_domain: e.split("@")[1], payload: { location: "Austin, Texas, United States" } });
@@ -99,6 +105,16 @@ describe("extraction agent", () => {
     expect(calls.filter((c) => c.endsWith("find-emails")).length).toBe(before);
   });
 
+  it("a rejected request fails the run instead of retrying forever", async () => {
+    const { createRun, tickRun } = await import("@/lib/agent/run");
+    const id = await createRun({ name: "bad", icpProfileId: null, filters: await icp(), source: "instantly", mode: "credits", verify: false, growmeFill: false, maxNew: null, userId: null });
+    const { pool } = await import("@/lib/db");
+    await pool().query(`update extraction_runs set cursor='{"list_id":"bad-list"}' where id=$1`, [id]);
+    const run = await tickRun(id, 30_000);
+    expect(run?.status).toBe("failed");
+    expect(run?.error).toMatch(/404|not stubbed/);
+  });
+
   it("stops at the run limit", async () => {
     const { pool } = await import("@/lib/db");
     await pool().query("delete from contacts where data_source='smartprospect'");
@@ -146,5 +162,11 @@ describe("extraction agent", () => {
     expect(run?.status).toBe("completed");
     expect(run?.stats.new).toBe(2);             // Ivy, Joe
     expect(run?.stats.skipped_existing).toBe(1); // Rita came back from the capped SmartProspect run
+    expect(importLimits).toEqual([3]);           // sized from the free count, never over Instantly's 500k max
+    const { fetchExportRecords } = await import("@/lib/exportQuery");
+    expect((await fetchExportRecords({ run_id: id, complete_only: true })).length).toBe(0); // no phone yet → not complete
+    const { pool } = await import("@/lib/db");
+    await pool().query("update companies set phone='+15125550100' where domain='instpm.com'");
+    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email).sort()).toEqual(["ivy@instpm.com", "joe@instpm.com"]);
   });
 });

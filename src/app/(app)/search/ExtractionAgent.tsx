@@ -4,16 +4,25 @@ import Link from "next/link";
 import { api } from "@/lib/api-client";
 
 type Src = "smartprospect" | "apollo" | "instantly" | "database";
+type Field = { pct: number; how: "in" | "credits" | "growme" | "none"; note: string };
 type Score = {
   source: Src; label: string; total: number | null; sample: number; blocked: boolean; error?: string; note?: string;
-  coverage: { domain: number; linkedin: number; industry: number; headcount: number; location: number; email: number };
+  fields?: Record<"email" | "phone" | "title" | "company" | "website", Field>; readiness?: number; expectedComplete?: number;
+  history?: { runs: number; records: number; completePct: number } | null;
   score: number; reasons: string[]; cost: string; freeMode: string;
 };
+const FIELDS = ["email", "phone", "title", "company", "website"] as const;
+const HOW: Record<Field["how"], { label: string; cls: string }> = {
+  in: { label: "in data", cls: "bg-emerald-50 text-emerald-700" }, credits: { label: "with credits", cls: "bg-sky-50 text-sky-700" },
+  growme: { label: "via Growme", cls: "bg-violet-50 text-violet-700" }, none: { label: "missing", cls: "bg-red-50 text-red-700" },
+};
+/** Scores saved before the complete-records update have no field breakdown: ask for a fresh check. */
+const usable = (x: Score[] | null | undefined) => (x && x.every((s) => s.fields || s.blocked) ? x : null);
 type Profile = { id: string; name: string; raw_text: string; recommended_source: Src | null; source_scores: Score[] | null; scored_at: string | null };
 type Ready = Record<string, { ready: boolean; reason?: string }>;
 type Stats = { available?: number | null; pages?: number; fetched?: number; new?: number; merged?: number; skipped_existing?: number; skipped_icp?: number; no_domain?: number; emails_found?: number; credits?: number; verified?: Record<string, number>; growme_filled?: number; owned?: number; log?: string[] };
 type RunRow = { id: string; name: string; source: Src; mode: "free" | "credits"; verify: boolean; growme_fill: boolean; max_new: number | null; status: string; stats: Stats; error: string | null; created_at: string; icp_name: string | null };
-type RunDetail = { run: RunRow; counts: { total: number; with_email: number; valid: number }; sample: Record<string, string | number | null>[] };
+type RunDetail = { run: RunRow; counts: { total: number; with_email: number; valid: number; complete: number; with_phone: number; with_website: number; with_title: number }; sample: Record<string, string | number | boolean | null>[] };
 
 const LABEL: Record<Src, string> = { smartprospect: "SmartProspect", apollo: "Apollo", instantly: "Instantly SuperSearch", database: "Central Database (Growme + imports)" };
 const CREDIT_NOTE: Record<Src, string> = {
@@ -24,12 +33,12 @@ const CREDIT_NOTE: Record<Src, string> = {
 };
 const fmt = (n: number | null | undefined) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
 
-function Bar({ v, label }: { v: number; label: string }) {
+function FieldRow({ name, f }: { name: string; f: Field }) {
   return (
-    <div className="flex items-center gap-2 text-[11px] text-slate-500">
-      <span className="w-16 shrink-0">{label}</span>
-      <span className="h-1.5 flex-1 rounded bg-slate-100"><span className="block h-1.5 rounded bg-[var(--color-accent)]" style={{ width: `${v}%` }} /></span>
-      <span className="tabular w-8 text-right">{v}%</span>
+    <div className="flex items-center gap-2 text-[11px] text-slate-500" title={f.note}>
+      <span className="w-14 shrink-0 capitalize">{name}</span>
+      <span className="h-1.5 flex-1 rounded bg-slate-100"><span className="block h-1.5 rounded bg-[var(--color-accent)]" style={{ width: `${f.pct}%` }} /></span>
+      <span className={`w-[74px] shrink-0 rounded px-1 text-center text-[10px] ${HOW[f.how].cls}`}>{f.how === "in" ? `${f.pct}% in data` : HOW[f.how].label}</span>
     </div>
   );
 }
@@ -46,13 +55,13 @@ function Toggle({ on, set, disabled, children }: { on: boolean; set: (v: boolean
 export default function ExtractionAgent({ profiles, ready, initialId }: { profiles: Profile[]; ready: Ready; initialId?: string }) {
   const [pid, setPid] = useState(initialId && profiles.some((p) => p.id === initialId) ? initialId : profiles[0]?.id ?? "");
   const profile = profiles.find((p) => p.id === pid);
-  const [scores, setScores] = useState<Score[] | null>(profile?.source_scores ?? null);
-  const [source, setSource] = useState<Src | null>(profile?.recommended_source ?? null);
-  const [recommended, setRecommended] = useState<Src | null>(profile?.recommended_source ?? null);
+  const [scores, setScores] = useState<Score[] | null>(usable(profile?.source_scores));
+  const [source, setSource] = useState<Src | null>(usable(profile?.source_scores) ? profile?.recommended_source ?? null : null);
+  const [recommended, setRecommended] = useState<Src | null>(usable(profile?.source_scores) ? profile?.recommended_source ?? null : null);
   const [checking, setChecking] = useState(false);
   const [mode, setMode] = useState<"free" | "credits">("free");
   const [verify, setVerify] = useState(false);
-  const [growme, setGrowme] = useState(false);
+  const [growme, setGrowme] = useState(!!ready.growme?.ready); // phones and missing websites mostly come from Growme
   const [all, setAll] = useState(true);
   const [cap, setCap] = useState(1000);
   const [err, setErr] = useState<string | null>(null);
@@ -63,7 +72,8 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
 
   useEffect(() => {
     const p = profiles.find((x) => x.id === pid);
-    setScores(p?.source_scores ?? null); setRecommended(p?.recommended_source ?? null); setSource(p?.recommended_source ?? null);
+    const sc = usable(p?.source_scores);
+    setScores(sc); setRecommended(sc ? p?.recommended_source ?? null : null); setSource(sc ? p?.recommended_source ?? null : null);
   }, [pid, profiles]);
 
   const loadRuns = useCallback(async () => { try { setRuns(await api<RunRow[]>("/api/agent/runs")); } catch { /* list is optional */ } }, []);
@@ -142,7 +152,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">2 · Best source for this ICP</div>
-            <p className="text-sm text-slate-500">Checks every connected source with free calls and scores match volume and how complete the data is.</p>
+            <p className="text-sm text-slate-500">Checks every connected source with free calls. The recommendation goes to the source that gives the most complete records: email, phone, title, company and website.</p>
           </div>
           <button className="btn-primary" onClick={check} disabled={checking || !pid}>{checking ? "Checking sources…" : scores ? "Check again" : "Find best source"}</button>
         </div>
@@ -158,11 +168,8 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                 </div>
                 {s.blocked ? <p className="mt-2 text-xs text-red-600">{s.error}</p> : (
                   <>
-                    <div className="mt-1 flex items-baseline gap-2"><span className="tabular text-2xl font-semibold">{fmt(s.total)}</span><span className="text-xs text-slate-400">matches · score {s.score}</span></div>
-                    <div className="mt-2 space-y-1">
-                      <Bar v={s.coverage.domain} label="Domain" /><Bar v={s.coverage.linkedin} label="LinkedIn" /><Bar v={s.coverage.industry} label="Industry" />
-                      <Bar v={s.coverage.headcount} label="Headcount" /><Bar v={s.coverage.location} label="Location" />{s.source === "database" && <Bar v={s.coverage.email} label="Email" />}
-                    </div>
+                    <div className="mt-1 flex items-baseline gap-2"><span className="tabular text-2xl font-semibold">{fmt(s.expectedComplete)}</span><span className="text-xs text-slate-400">≈ complete records · of {fmt(s.total)} matches</span></div>
+                    <div className="mt-2 space-y-1">{s.fields && FIELDS.map((k) => <FieldRow key={k} name={k} f={s.fields![k]} />)}</div>
                     <p className="mt-2 text-[11px] text-slate-500">{s.reasons.join(" · ")}</p>
                   </>
                 )}
@@ -171,6 +178,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
           </div>
         )}
         {!scores && <p className="text-sm text-slate-400">Not checked yet for this ICP.</p>}
+        {scores && <p className="mt-2 text-[11px] text-slate-400">&quot;With credits&quot; and &quot;via Growme&quot; are estimates (counted at half weight). After a run with credits, the real complete rate from your earlier runs is used instead.</p>}
         <p className="mt-3 text-xs text-slate-400">Sales Navigator stays off (no authorized API). Growme has no search API, so Growme data comes in through the Central Database (CSV import or the webhook below).</p>
       </section>
 
@@ -192,15 +200,15 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                   <span className="block text-xs text-slate-400">Cached for 90 days, so the same email is never paid for twice.</span>
                 </Toggle>
                 <Toggle on={growme} set={setGrowme} disabled={!ready.growme?.ready}>
-                  Fill missing domain / phone / industry with the Growme API
-                  <span className="block text-xs text-slate-400">Uses Growme enrich-company and name → domain.</span>
+                  Fill missing website / phone / industry with the Growme API
+                  <span className="block text-xs text-slate-400">Most phones come from here: Growme reads the company phone from its website. Uses enrich-company, name → domain and website extraction.</span>
                 </Toggle>
               </div>
             </div>
             <div className="space-y-3">
               <Toggle on={all} set={setAll}>Extract everything that matches (paged automatically)</Toggle>
               {!all && <label className="block text-sm">Stop after <input type="number" min={1} step={100} className="field inline-block w-28" value={cap} onChange={(e) => setCap(Number(e.target.value))} /> new contacts</label>}
-              <p className="text-xs text-slate-500">The agent skips anyone already in the database (email, LinkedIn or name + domain), re-checks every record against the ICP, and exports in the 23-column format.</p>
+              <p className="text-xs text-slate-500">The agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (email, phone, title, company, website) in the 23-column format.</p>
               <button className="btn-primary" onClick={start}>Start extraction from {LABEL[source]}</button>
             </div>
           </div>
@@ -221,13 +229,13 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
               {run.status === "running" && <button className="btn-ghost" onClick={() => act(run.id, "pause")}>Pause</button>}
               {(run.status === "paused" || run.status === "failed") && <button className="btn-ghost" onClick={() => act(run.id, "resume")}>Resume</button>}
               {["running", "paused", "failed"].includes(run.status) && <button className="btn-danger" onClick={() => act(run.id, "cancel")}>Stop</button>}
-              <a className="btn-primary" href={`/api/agent/runs/${run.id}/export`}>Download CSV</a>
-              {(detail?.counts.valid ?? 0) > 0 && <a className="btn-ghost" href={`/api/agent/runs/${run.id}/export?valid=1`}>Valid emails only</a>}
+              <a className="btn-primary" href={`/api/agent/runs/${run.id}/export?complete=1`}>Download complete records ({fmt(detail?.counts.complete)})</a>
+              <a className="btn-ghost" href={`/api/agent/runs/${run.id}/export`}>All records ({fmt(detail?.counts.total)})</a>
             </div>
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-            {[["Available", st.available], ["Pages", st.pages], ["New", (st.new ?? 0) + (st.owned ?? 0)], ["Already had", st.skipped_existing], ["Outside ICP", st.skipped_icp],
-              ["Emails found", st.emails_found ?? detail?.counts.with_email], ["Valid", detail?.counts.valid], ["Credits", st.credits]].map(([k, v]) => (
+            {[["Available", st.available], ["New", (st.new ?? 0) + (st.owned ?? 0)], ["Already had", st.skipped_existing], ["Outside ICP", st.skipped_icp],
+              ["With email", detail?.counts.with_email], ["With phone", detail?.counts.with_phone], ["Complete", detail?.counts.complete], ["Credits", st.credits]].map(([k, v]) => (
               <div key={String(k)} className="rounded border border-slate-200 p-2"><div className="text-[10px] uppercase tracking-wide text-slate-400">{k}</div><div className="tabular text-lg font-semibold">{fmt(v as number)}</div></div>
             ))}
           </div>
@@ -239,11 +247,12 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
             </div>
             <div className="max-h-56 overflow-auto rounded border border-slate-200">
               <table className="w-full text-xs">
-                <thead className="bg-slate-50"><tr>{["Name", "Title", "Company", "Email", "Status"].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+                <thead className="bg-slate-50"><tr>{["", "Name", "Title", "Company", "Website", "Email", "Phone"].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
                 <tbody>{detail?.sample.map((r, i) => (
                   <tr key={i} className="border-t border-slate-100">
+                    <td className="td text-xs" title={r.complete ? "complete" : "missing a required field"}>{r.complete ? "✓" : "·"}</td>
                     <td className="td text-xs">{[r.first_name, r.last_name].filter(Boolean).join(" ")}</td><td className="td text-xs">{r.title}</td>
-                    <td className="td text-xs">{r.company}</td><td className="td text-xs">{r.email ?? ""}</td><td className="td text-xs">{r.email_status}</td>
+                    <td className="td text-xs">{r.company}</td><td className="td text-xs">{r.domain ?? ""}</td><td className="td text-xs">{r.email ?? ""}</td><td className="td text-xs">{r.phone ?? ""}</td>
                   </tr>))}</tbody>
               </table>
             </div>
@@ -262,7 +271,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                 <td className="td"><button className="text-left underline" onClick={() => { setActive(r.id); if (r.status === "running") drive(r.id); }}>{r.icp_name ?? r.name}</button><div className="text-[11px] text-slate-400">{new Date(r.created_at).toLocaleString()}</div></td>
                 <td className="td text-xs">{LABEL[r.source]}</td><td className="td text-xs">{r.mode === "free" ? "No credits" : "Credits"}</td>
                 <td className="td tabular text-xs">{fmt((r.stats.new ?? 0) + (r.stats.owned ?? 0))}</td><td className="td text-xs capitalize">{r.status}</td>
-                <td className="td text-right"><a className="text-xs underline" href={`/api/agent/runs/${r.id}/export`}>CSV</a></td>
+                <td className="td text-right"><a className="text-xs underline" href={`/api/agent/runs/${r.id}/export?complete=1`}>Complete CSV</a></td>
               </tr>))}</tbody>
           </table>
         )}

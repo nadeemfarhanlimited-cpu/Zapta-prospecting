@@ -4,6 +4,7 @@ import type { ExportRecord } from "./csv/export";
 export type ExportFilters = {
   job_id?: string | null;
   run_id?: string | null;            // extraction agent run
+  complete_only?: boolean;           // must have email, phone, title, company and website
   qualified_only?: boolean;          // only contacts that passed ICP qualification (in the job, or in any job)
   review_status?: ("pending" | "approved" | "rejected")[];
   email_status?: string[];
@@ -15,6 +16,12 @@ export type ExportFilters = {
   offset?: number;
 };
 
+/** A record is "complete" when it has every field ZAPTA needs to use it: email (not invalid), phone (person or company),
+ *  title, company name and website. Expects contacts as c and companies as co. */
+export const COMPLETE_SQL = `(nullif(c.email_normalized,'') is not null and c.email_status not in ('invalid','disposable','no_email')
+  and coalesce(nullif(c.phone,''), nullif(co.phone,'')) is not null and nullif(c.title,'') is not null
+  and nullif(co.name,'') is not null and nullif(co.domain,'') is not null)`;
+
 export function exportWhere(f: ExportFilters): { where: string; params: unknown[] } {
   const w: string[] = [];
   const p: unknown[] = [];
@@ -22,6 +29,7 @@ export function exportWhere(f: ExportFilters): { where: string; params: unknown[
   if (f.job_id) add("exists (select 1 from job_people jp where jp.contact_id = c.id and jp.job_id = ?" + (f.qualified_only ? " and jp.state = 'qualified')" : ")"), f.job_id);
   else if (f.qualified_only) w.push("exists (select 1 from job_people jp where jp.contact_id = c.id and jp.state = 'qualified')");
   if (f.run_id) add("exists (select 1 from extraction_run_contacts x where x.contact_id = c.id and x.run_id = ?)", f.run_id);
+  if (f.complete_only) w.push(COMPLETE_SQL);
   if (f.review_status?.length) add("c.review_status = any(?)", f.review_status);
   if (f.email_status?.length) add("c.email_status = any(?)", f.email_status);
   if (f.usage_status?.length) add("c.usage_status = any(?)", f.usage_status);
