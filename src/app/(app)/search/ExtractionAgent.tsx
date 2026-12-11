@@ -32,6 +32,15 @@ const CREDIT_NOTE: Record<Src, string> = {
   instantly: "Imports and enriches every match through Instantly (Instantly credits). Instantly skips leads you already own.",
   database: "No credits needed: these are records you already own.",
 };
+/** Rough credit cost shown before a run starts. */
+function costNote(source: Src, mode: "free" | "credits", n: number | null): string {
+  const count = n == null ? "every match" : `${n.toLocaleString()} records`;
+  if (mode === "free" || source === "database") return `Uses no credits. The run stops after ${count}.`;
+  if (source === "instantly") return `About ${n == null ? "2 per lead" : (n * 2).toLocaleString()} Instantly credits (Instantly charges about 2 credits per enriched lead). The run stops after ${count}.`;
+  if (source === "smartprospect") return `Up to ${n == null ? "1 per lead" : n.toLocaleString()} SmartProspect credits (1 credit per valid email found). The run stops after ${count}.`;
+  return `Apollo credits per email reveal. The run stops after ${count}.`;
+}
+
 const fmt = (n: number | null | undefined) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
 
 function FieldRow({ name, f }: { name: string; f: Field }) {
@@ -63,8 +72,8 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
   const [mode, setMode] = useState<"free" | "credits">("free");
   const [verify, setVerify] = useState(false);
   const [growme, setGrowme] = useState(!!ready.growme?.ready); // phones and missing websites mostly come from Growme
-  const [all, setAll] = useState(true);
-  const [cap, setCap] = useState(1000);
+  const [all, setAll] = useState(false); // default: a set number, so a run never asks for more than you meant to spend
+  const [cap, setCap] = useState(100);
   const [err, setErr] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -207,9 +216,22 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
               </div>
             </div>
             <div className="space-y-3">
-              <Toggle on={all} set={setAll}>Extract everything that matches (paged automatically)</Toggle>
-              {!all && <label className="block text-sm">Stop after <input type="number" min={1} step={100} className="field inline-block w-28" value={cap} onChange={(e) => setCap(Number(e.target.value))} /> new contacts</label>}
-              <p className="text-xs text-slate-500">The agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (first + last name, title, email, personal phone, company, website) in the 23-column format.</p>
+              <div>
+                <div className="text-sm font-medium">How many records to extract</div>
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {[25, 100, 250, 500, 1000].map((n) => (
+                    <button key={n} type="button" onClick={() => { setAll(false); setCap(n); }}
+                      className={`rounded border px-2.5 py-1 text-sm ${!all && cap === n ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-white" : "border-slate-300 text-slate-700"}`}>{n.toLocaleString()}</button>
+                  ))}
+                  <input type="number" min={1} step={1} aria-label="Custom number of records" placeholder="Custom"
+                    className={`field w-28 ${!all && ![25, 100, 250, 500, 1000].includes(cap) ? "border-[var(--color-accent)]" : ""}`}
+                    value={all ? "" : cap} onChange={(e) => { setAll(false); setCap(Math.max(1, Math.round(Number(e.target.value) || 1))); }} />
+                  <button type="button" onClick={() => setAll(true)}
+                    className={`rounded border px-2.5 py-1 text-sm ${all ? "border-[var(--color-accent)] bg-[var(--color-accent)] text-white" : "border-slate-300 text-slate-700"}`}>All{sel?.total != null ? ` (${fmt(sel.total)})` : ""}</button>
+                </div>
+                <p className="mt-1.5 text-xs text-slate-500">{costNote(source, mode, all ? sel?.total ?? null : cap)}</p>
+              </div>
+              <p className="text-xs text-slate-500">The count is new records only: the agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (first + last name, title, email, personal phone, company, website) in the 23-column format.</p>
               <button className="btn-primary" onClick={start}>Start extraction from {LABEL[source]}</button>
             </div>
           </div>

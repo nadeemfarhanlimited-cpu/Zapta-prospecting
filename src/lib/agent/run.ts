@@ -419,7 +419,17 @@ export async function tickRun(id: string, budgetMs = 240_000): Promise<Run | nul
       }
     }
   } catch (e) {
-    const { text, blocked: planBlocked } = shortError(e);
+    let { text, blocked: planBlocked } = shortError(e);
+    // Instantly: not enough credits for the requested import → say how many records the balance covers
+    const credit = /Insufficient credits.*?"creditsRequired":\s*(\d+).*?"creditsAvailable":\s*(\d+)/.exec(text);
+    if (credit) {
+      const run = await getRun(id);
+      const need = Number(credit[1]), have = Number(credit[2]);
+      const asked = Number(run?.max_new ?? run?.stats.available ?? 0);
+      const perLead = asked ? need / asked : 2;
+      text = `Not enough Instantly credits: this import needs ${need.toLocaleString()}, your account has ${have.toLocaleString()}. Nothing was charged. Start a new run with "How many records" set to ${Math.floor(have / perLead).toLocaleString()} or less, or add Instantly credits.`;
+      planBlocked = true;
+    }
     // A rejected request (4xx other than rate limiting, bad config) won't fix itself: fail the run instead of retrying forever.
     const blocked = planBlocked || (e instanceof ProviderError && !e.retryable);
     await addStats(id, { log: `Error: ${text}` });

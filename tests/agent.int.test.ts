@@ -46,6 +46,7 @@ beforeAll(() => {
     if (u.pathname.endsWith("/enrich-leads-from-supersearch")) {
       importLimits.push(body.limit);
       if (body.limit > 500000) return new Response(JSON.stringify({ statusCode: 400, error: "limit too high" }), { status: 400 });
+      if (String(body.list_name).includes("nocredits")) return new Response(JSON.stringify({ statusCode: 402, error: "Insufficient credits", message: "Insufficient credits", creditsRequired: 6, creditsAvailable: 2 }), { status: 402 });
       return json({ id: "enr1", resource_id: "list-1", resource_type: 2 });
     }
     if (u.pathname.endsWith("/supersearch-enrichment/list-1")) { instProgress++; return json(instProgress < 2 ? { in_progress: true, done: 1, total: 3 } : { in_progress: false, exists: true }); }
@@ -115,6 +116,14 @@ describe("extraction agent", () => {
     expect(run?.error).toMatch(/404|not stubbed/);
   });
 
+  it("explains an Instantly credit shortfall and how many records the balance covers", async () => {
+    const { createRun, tickRun } = await import("@/lib/agent/run");
+    const id = await createRun({ name: "nocredits", icpProfileId: null, filters: await icp(), source: "instantly", mode: "credits", verify: false, growmeFill: false, maxNew: null, userId: null });
+    const run = await tickRun(id, 30_000);
+    expect(run?.status).toBe("failed");
+    expect(run?.error).toMatch(/needs 6, your account has 2\. Nothing was charged.*set to 1 or less/);
+  });
+
   it("stops at the run limit", async () => {
     const { pool } = await import("@/lib/db");
     await pool().query("delete from contacts where data_source='smartprospect'");
@@ -162,7 +171,7 @@ describe("extraction agent", () => {
     expect(run?.status).toBe("completed");
     expect(run?.stats.new).toBe(2);             // Ivy, Joe
     expect(run?.stats.skipped_existing).toBe(1); // Rita came back from the capped SmartProspect run
-    expect(importLimits).toEqual([3]);           // sized from the free count, never over Instantly's 500k max
+    expect(importLimits.at(-1)).toBe(3);         // sized from the free count, never over Instantly's 500k max
     const { fetchExportRecords } = await import("@/lib/exportQuery");
     // Ivy's lead carries a mobile number inside payload → picked up; Joe has none → not complete
     expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
