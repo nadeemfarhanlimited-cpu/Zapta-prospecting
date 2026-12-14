@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Badge, PageHeader, Pager, Empty } from "@/components/ui";
 import BulkTable from "@/components/BulkTable";
 import FilterBar from "@/components/FilterBar";
+import VerifyAll from "./VerifyAll";
 import { q } from "@/lib/db";
 
 const PER = 50;
@@ -25,10 +26,11 @@ export default async function Page({ searchParams }: { searchParams: Promise<SP>
      from contacts c left join companies co on co.id = c.company_id ${jpJoin} ${where}
      order by c.created_at desc limit ${PER} offset ${(page - 1) * PER}`, p);
   const total = (await q<{ n: number }>(`select count(*)::int n from contacts c left join companies co on co.id = c.company_id ${jpJoin} ${where}`, p))[0].n;
+  const unchecked = (await q<{ n: number }>("select count(*)::int n from contacts c where c.email_normalized is not null and c.email_status = 'unverified' and not exists (select 1 from email_verification_jobs j where j.email_normalized = c.email_normalized and j.status = 'pending')"))[0].n;
   const qs = new URLSearchParams(Object.entries(sp).filter(([k, v]) => v && k !== "page") as [string, string][]).toString();
   return (
     <>
-      <PageHeader title="Contacts" subtitle="Inspect, approve or reject records. Only approved contacts can go to Smartlead." actions={<Link className="btn-ghost" href={`/export?${sp.job ? `job_id=${sp.job}` : ""}`}>Export</Link>} />
+      <PageHeader title="Contacts" subtitle="Inspect, approve or reject records. Only approved contacts can go to Smartlead." actions={<div className="flex items-start gap-2"><VerifyAll count={unchecked} /><Link className="btn-ghost" href={`/export?${sp.job ? `job_id=${sp.job}` : ""}`}>Export</Link></div>} />
       <FilterBar values={sp} fields={[
         { name: "search", label: "Search", placeholder: "name, email, company" },
         { name: "state", label: "ICP result", options: [["", "Any"], ["qualified", "Qualified"], ["review", "Needs review"], ["rejected", "Rejected"]] },

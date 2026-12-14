@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import type { CompanyInput, ContactInput } from "./mappers";
-import { nameDomainKey, normCompanyName } from "./normalize";
+import { nameDomainKey, normCompanyName, phoneKey } from "./normalize";
 
 /**
  * Persistence with deduplication and field-level provenance.
@@ -148,8 +148,9 @@ async function linkSource(c: PoolClient, contactId: string, source: string, ref:
 }
 
 /** Returns a suppression reason, or null. */
-export async function suppressionReason(c: { query: PoolClient["query"] } | import("pg").Pool, s: { email: string | null; domain: string | null; companyName: string | null; linkedin: string | null }): Promise<string | null> {
+export async function suppressionReason(c: { query: PoolClient["query"] } | import("pg").Pool, s: { email: string | null; domain: string | null; companyName: string | null; linkedin: string | null; phones?: (string | null | undefined)[] }): Promise<string | null> {
   const pairs: [string, string][] = [];
+  for (const ph of s.phones ?? []) { const k = phoneKey(ph); if (k) pairs.push(["phone", k]); }
   if (s.email) pairs.push(["email", s.email.toLowerCase()]);
   const emailDomain = s.email?.split("@")[1];
   if (emailDomain) pairs.push(["domain", emailDomain]);
@@ -162,5 +163,5 @@ export async function suppressionReason(c: { query: PoolClient["query"] } | impo
     pairs.flat(),
   );
   const hit = r.rows[0];
-  return hit ? `suppressed ${hit.type} ${hit.value}${hit.reason ? ` (${hit.reason})` : ""}` : null;
+  return hit ? `${hit.type === "phone" ? "do-not-contact" : "suppressed"} ${hit.type} ${hit.value}${hit.reason ? ` (${hit.reason})` : ""}` : null;
 }

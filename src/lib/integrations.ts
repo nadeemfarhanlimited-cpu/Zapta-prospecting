@@ -1,18 +1,19 @@
 import { q, q1 } from "./db";
 import { decryptSecret } from "./crypto";
 
-export type ProviderId = "apollo" | "smartprospect" | "instantly" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "anthropic" | "openai" | "gemini";
+export type ProviderId = "apollo" | "smartprospect" | "instantly" | "growme" | "salesnav" | "smartlead" | "millionverifier" | "emailawesome" | "anthropic" | "openai" | "gemini";
 
 export const PROVIDERS: Record<ProviderId, { label: string; kind: string; envKey?: string; description: string; docs: string }> = {
   anthropic: { label: "Claude (Anthropic)", kind: "AI", envKey: "ANTHROPIC_API_KEY", description: "Interprets natural-language ICPs into structured filters. Used first when it works; otherwise ICP Studio falls back to GPT or Gemini.", docs: "https://platform.claude.com/settings/keys" },
   openai: { label: "ChatGPT (OpenAI)", kind: "AI", envKey: "OPENAI_API_KEY", description: "Alternative ICP interpreter. Paste an OpenAI API key (platform.openai.com → API keys). Model is optional (default gpt-4.1-mini).", docs: "https://platform.openai.com/api-keys" },
   gemini: { label: "Gemini (Google)", kind: "AI", envKey: "GEMINI_API_KEY", description: "Alternative ICP interpreter with a free tier. Create a key at Google AI Studio (aistudio.google.com → Get API key). Model is optional (default gemini-2.5-flash).", docs: "https://aistudio.google.com/app/apikey" },
   apollo: { label: "Apollo", kind: "Data source", envKey: "APOLLO_API_KEY", description: "Company search, people search, job postings and contact enrichment. People API Search needs a master API key.", docs: "https://docs.apollo.io" },
-  smartprospect: { label: "SmartProspect (Smartlead)", kind: "Data source", description: "Smartlead's lead database. Uses your Smartlead API key — no separate key. Contact search is free; finding a verified email costs 1 SmartProspect credit (only when a valid email is found).", docs: "https://api.smartlead.ai/api-reference/smart-prospect" },
+  smartprospect: { label: "SmartProspect (Smartlead)", kind: "Data source", description: "Smartlead's lead database. Paste a key here to use a separate account for searching and email finding (handy when you switch accounts as credits run out); campaign sending keeps using the Smartlead key. Leave it empty to use the Smartlead key. Contact search is free; finding a verified email costs 1 SmartProspect credit (only when a valid email is found).", docs: "https://api.smartlead.ai/api-reference/smart-prospect" },
   instantly: { label: "Instantly SuperSearch", kind: "Data source", envKey: "INSTANTLY_API_KEY", description: "Instantly's lead database (SuperSearch). Used in Search Builder to preview and compare leads against other sources. Use an API v2 key from Instantly → Settings → Integrations → API keys with SuperSearch scope (supersearch_enrichments:read or all:read).", docs: "https://developer.instantly.ai/api-reference/supersearchenrichment/preview-leads-from-supersearch" },
   growme: { label: "Growme Organic", kind: "Enrichment", envKey: "GROWME_API_KEY", description: "Growme API (myapiconnect.com): company enrichment by domain, company name → domain, and email/phone extraction from websites. Paste the api_key from Growme → API / Webhooks. Use Test to see the live response. CSV import of Growme exports also works.", docs: "https://www.growmeorganic.com" },
   salesnav: { label: "LinkedIn Sales Navigator", kind: "Data source", description: "Disabled. Only an authorized LinkedIn partner integration may be connected — no scraping, cookies or browser automation.", docs: "https://learn.microsoft.com/linkedin/sales/" },
-  millionverifier: { label: "MillionVerifier", kind: "Email verification", envKey: "MILLIONVERIFIER_API_KEY", description: "Single-email verification API v3. Results are cached to avoid re-spending credits.", docs: "https://developer.millionverifier.com" },
+  millionverifier: { label: "MillionVerifier", kind: "Email verification", envKey: "MILLIONVERIFIER_API_KEY", description: "Step 2 of verification (after the free built-in check). Clear answers (valid / invalid) are final; catch-all and unknown go on to Email Awesome when it is connected. Results are cached to avoid re-spending credits.", docs: "https://developer.millionverifier.com" },
+  emailawesome: { label: "Email Awesome", kind: "Email verification", envKey: "EMAILAWESOME_API_KEY", description: "Step 3 of verification: checks the catch-all and unknown emails MillionVerifier can't settle (or every email that passes the free check, when MillionVerifier isn't connected). Unknown results cost no credits. Results arrive by webhook within minutes. Create a key in Email Awesome → API keys.", docs: "https://developers.emailawesome.com/docs/validation-api" },
   smartlead: { label: "Smartlead", kind: "Campaign handoff", envKey: "SMARTLEAD_API_KEY", description: "Lists campaigns and pushes approved leads in batches.", docs: "https://api.smartlead.ai" },
 };
 
@@ -38,14 +39,19 @@ export async function getSecret(p: ProviderId): Promise<string | null> {
   return envKey ? process.env[envKey] ?? null : null;
 }
 
+/** SmartProspect's own key when one is saved (e.g. a separate account for data), otherwise the Smartlead key. */
+export async function smartProspectKey(): Promise<string | null> {
+  return (await getSecret("smartprospect")) ?? (await getSecret("smartlead"));
+}
+
 /** A provider is usable when it has a secret and is not explicitly disabled. */
 export async function providerReady(p: ProviderId): Promise<{ ready: boolean; reason?: string; config: Record<string, unknown> }> {
   if (p === "salesnav") return { ready: false, reason: "No authorized integration method configured", config: {} };
   if (p === "smartprospect") {
     const own = await q1<IntegrationRow>("select enabled, config from integrations where provider = 'smartprospect'");
     if (own && !own.enabled) return { ready: false, reason: "Disabled in Settings > Integrations", config: own.config };
-    const sl = await getSecret("smartlead");
-    return sl ? { ready: true, config: own?.config ?? {} } : { ready: false, reason: "Add your Smartlead API key (SmartProspect uses it)", config: own?.config ?? {} };
+    const key = await smartProspectKey();
+    return key ? { ready: true, config: own?.config ?? {} } : { ready: false, reason: "Add a SmartProspect key here, or your Smartlead API key", config: own?.config ?? {} };
   }
   const row = await q1<IntegrationRow>("select enabled, config, secret_ciphertext from integrations where provider = $1", [p]);
   if (row && !row.enabled && row.secret_ciphertext) return { ready: false, reason: "Disabled in Settings > Integrations", config: row.config };

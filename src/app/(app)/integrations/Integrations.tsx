@@ -39,7 +39,8 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
   const cfgChanged = perMin !== String(r.config.per_minute ?? "") || (isAi && model !== String(r.config.model ?? ""));
   const [msg, setMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string; raw?: string } | null>(null), [busy, setBusy] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
-  const locked = r.provider === "salesnav" || r.provider === "smartprospect";
+  const locked = r.provider === "salesnav";
+  const isSp = r.provider === "smartprospect";
   const st = STATUS[r.status] ?? STATUS.not_configured;
 
   const save = async (extra: Record<string, unknown> = {}, label = "save") => {
@@ -91,7 +92,7 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
       )}
 
       <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-400">
-        <span>{r.has_secret ? `Key: ${r.secret_source}` : "No key"}</span>
+        <span>{r.has_secret ? `Key: ${isSp ? (r.secret_source === "database" ? "own SmartProspect key" : "Smartlead key") : r.secret_source}` : "No key"}</span>
         <span>7 days: {r.usage7d.calls} calls · {r.usage7d.credits} credits · <span className={r.usage7d.errors ? "text-red-500" : ""}>{r.usage7d.errors} errors</span></span>
         {r.last_tested_at && <span>Tested {new Date(r.last_tested_at).toLocaleString()}</span>}
         <a className="text-[var(--color-accent)] underline" href={r.docs} target="_blank" rel="noreferrer">Docs</a>
@@ -101,7 +102,7 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
         <div className="mt-4 border-t border-slate-100 pt-4">
           <div className="flex flex-wrap items-end gap-2">
             <label className="min-w-56 flex-1 text-xs text-slate-500">API key
-              <input className="field mt-1" type="password" autoComplete="off" placeholder={r.has_secret ? "•••••• saved. Paste a new key to replace it" : "Paste your API key"} value={secret} onChange={(e) => setSecret(e.target.value)} />
+              <input className="field mt-1" type="password" autoComplete="off" placeholder={isSp ? (r.secret_source === "database" ? "•••••• own key saved. Paste a new one to switch accounts" : "Optional: a separate SmartProspect account key") : r.has_secret ? "•••••• saved. Paste a new key to replace it" : "Paste your API key"} value={secret} onChange={(e) => setSecret(e.target.value)} />
             </label>
             {isAi && <label className="w-44 text-xs text-slate-500">Model (optional)
               <input className="field mt-1" placeholder={r.provider === "gemini" ? "gemini-2.5-flash" : "gpt-4.1-mini"} value={model} onChange={(e) => setModel(e.target.value)} />
@@ -114,9 +115,10 @@ function Card({ r, isAdmin, reload }: { r: Row; isAdmin: boolean; reload: () => 
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-ghost" disabled={!!busy || !r.has_secret} title={r.has_secret ? "" : "Save a key first"} onClick={test}>{busy === "test" ? "Testing…" : "Test connection"}</button>
             {r.has_secret && <button className="btn-ghost" disabled={!!busy} onClick={() => save({ enabled: !r.enabled }, "toggle")}>{r.enabled ? "Turn off" : "Turn on"}</button>}
-            {r.secret_source === "database" && <button className="btn-danger ml-auto" disabled={!!busy} onClick={() => confirm(`Remove the stored ${r.label} key?`) && save({ clear_secret: true }, "remove")}>Remove key</button>}
+            {r.secret_source === "database" && <button className="btn-danger ml-auto" disabled={!!busy} onClick={() => confirm(isSp ? "Remove the separate SmartProspect key? Searches go back to using the Smartlead key." : `Remove the stored ${r.label} key?`) && save({ clear_secret: true }, "remove")}>{isSp ? "Use Smartlead key instead" : "Remove key"}</button>}
           </div>
-          {!r.has_secret && <p className="mt-2 text-xs text-slate-400">Paste a key and press Save; then Test connection becomes available.</p>}
+          {isSp && <p className="mt-2 text-xs text-slate-400">Switching accounts: paste the new account&apos;s API key, press Save, then Test connection. Runs pick it up straight away; Smartlead campaign sending is not affected.</p>}
+          {!r.has_secret && !isSp && <p className="mt-2 text-xs text-slate-400">Paste a key and press Save; then Test connection becomes available.</p>}
         </div>
       )}
       {isAdmin && locked && (

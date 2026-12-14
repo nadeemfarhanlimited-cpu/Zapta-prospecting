@@ -44,6 +44,15 @@ export function normLinkedIn(v: unknown): string | null {
 }
 
 /** US/CA numbers → (XXX) XXX-XXXX; others keep +digits. Returns null for junk. */
+/** Phone key for suppression / DNC matching: digits only, US numbers without the leading 1. */
+export function phoneKey(v: unknown): string | null {
+  const s = clean(v);
+  if (!s) return null;
+  const d = s.replace(/(?:ext\.?|x)\s*\d{1,6}$/i, "").replace(/\D/g, "");
+  if (d.length === 11 && d.startsWith("1")) return d.slice(1);
+  return d.length >= 8 && d.length <= 15 ? d : null;
+}
+
 export function normPhone(v: unknown): string | null {
   const s = clean(v);
   if (!s) return null;

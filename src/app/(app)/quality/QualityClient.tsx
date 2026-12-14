@@ -23,7 +23,7 @@ export function SuppressionForm() {
   return (
     <div className="space-y-2 p-4">
       <div className="flex gap-2">
-        <select className="field w-32" value={type} onChange={(e) => setType(e.target.value)}><option value="email">Email</option><option value="domain">Domain</option><option value="company">Company</option><option value="linkedin">LinkedIn</option></select>
+        <select className="field w-32" value={type} onChange={(e) => setType(e.target.value)}><option value="email">Email</option><option value="domain">Domain</option><option value="company">Company</option><option value="linkedin">LinkedIn</option><option value="phone">Phone (DNC)</option></select>
         <input className="field" placeholder="Reason (e.g. DNC request, customer)" value={reason} onChange={(e) => setReason(e.target.value)} />
       </div>
       <textarea className="field h-20" placeholder="One per line or comma-separated" value={values} onChange={(e) => setValues(e.target.value)} />

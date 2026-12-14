@@ -19,7 +19,7 @@ export default async function Dashboard() {
     `select j.id, j.name, j.status, j.current_stage, j.created_at,
        (select count(*) from job_people p where p.job_id=j.id and p.state='qualified')::int qualified, (select count(*) from job_people p where p.job_id=j.id)::int total
      from search_jobs j order by j.created_at desc limit 8`);
-  const providers = await Promise.all((["anthropic", "apollo", "millionverifier", "smartlead", "growme", "salesnav"] as ProviderId[]).map(async (p) => ({ p, r: await providerReady(p) })));
+  const providers = await Promise.all((["anthropic", "apollo", "millionverifier", "emailawesome", "smartlead", "growme", "salesnav"] as ProviderId[]).map(async (p) => ({ p, r: await providerReady(p) })));
   const usage = await q<{ provider: string; calls: number; credits: number; errors: number }>("select provider, sum(calls)::int calls, sum(credits)::float credits, sum(errors)::int errors from api_usage where day = current_date group by provider");
   return (
     <>

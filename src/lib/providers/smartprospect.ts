@@ -1,6 +1,6 @@
 import { smartleadPlanError } from "./smartlead";
 import type { IcpFilters } from "../icp/schema";
-import { getSecret, providerReady } from "../integrations";
+import { providerReady, smartProspectKey } from "../integrations";
 import { providerFetch, recordUsage, ProviderError } from "./http";
 import { spSearchBody } from "./smartprospect-params";
 
@@ -13,7 +13,7 @@ export type SpContact = Record<string, unknown> & { id: string };
 async function ctx() {
   const r = await providerReady("smartprospect");
   if (!r.ready) throw new ProviderError("smartprospect", 0, r.reason ?? "not configured", false);
-  return { key: (await getSecret("smartlead"))!, perMinute: Number(r.config.per_minute ?? 30) };
+  return { key: (await smartProspectKey())!, perMinute: Number(r.config.per_minute ?? 30) };
 }
 
 type Opts = { retries?: number; timeoutMs?: number };

@@ -19,7 +19,8 @@ export const GET = handler("viewer", async () => {
     return {
       limited, limit_note: limited ? "Key works, but the Free plan blocks search through the API. Apollo is skipped as a data source until you upgrade to a paid plan and use a master API key." : null,
       provider: p, ...PROVIDERS[p], enabled: p === "salesnav" ? false : r ? r.enabled : hasEnv,
-      has_secret: !!r?.secret_ciphertext || hasEnv, secret_source: p === "smartprospect" ? (hasEnv ? "Smartlead key" : null) : r?.secret_ciphertext ? "database" : hasEnv ? "environment" : null,
+      has_secret: !!r?.secret_ciphertext || hasEnv,
+      secret_source: p === "smartprospect" ? (r?.secret_ciphertext ? "database" : hasEnv ? "Smartlead key" : null) : r?.secret_ciphertext ? "database" : hasEnv ? "environment" : null,
       status: p === "salesnav" ? "disabled" : limited ? "limited" : r?.status ?? (hasEnv ? "configured" : "not_configured"), last_tested_at: r?.last_tested_at ?? null, last_error: limited ? null : r?.last_error ?? null,
       config: r?.config ?? {}, usage7d: u.get(p) ?? { calls: 0, errors: 0, credits: 0 },
     };

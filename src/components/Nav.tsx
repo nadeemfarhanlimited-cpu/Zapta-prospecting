@@ -3,7 +3,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 const ITEMS = [
-  ["/", "Dashboard"], ["/icp", "ICP Studio"], ["/search", "Search Builder"], ["/integrations", "Source Integrations"], ["/processing", "Processing Center"],
+  ["/", "Dashboard"], ["/icp", "ICP Studio"], ["/search", "Search Builder"], ["/extraction", "Extraction Center"], ["/integrations", "Source Integrations"], ["/processing", "Processing Center"],
   ["/companies", "Companies"], ["/contacts", "Contacts"], ["/quality", "Data Quality Center"], ["/database", "Central Database"], ["/export", "Export Center"],
   ["/smartlead", "Smartlead Handoff"], ["/settings", "Settings"],
 ] as const;

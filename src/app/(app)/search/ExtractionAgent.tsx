@@ -1,6 +1,7 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { api } from "@/lib/api-client";
 
 type Src = "smartprospect" | "apollo" | "instantly" | "database";
@@ -23,7 +24,6 @@ type Profile = { id: string; name: string; raw_text: string; recommended_source:
 type Ready = Record<string, { ready: boolean; reason?: string }>;
 type Stats = { available?: number | null; pages?: number; fetched?: number; new?: number; merged?: number; skipped_existing?: number; skipped_icp?: number; no_domain?: number; emails_found?: number; credits?: number; verified?: Record<string, number>; growme_filled?: number; owned?: number; log?: string[] };
 type RunRow = { id: string; name: string; source: Src; mode: "free" | "credits"; verify: boolean; growme_fill: boolean; max_new: number | null; status: string; stats: Stats; error: string | null; created_at: string; icp_name: string | null };
-type RunDetail = { run: RunRow; counts: { total: number; with_email: number; valid: number; complete: number; with_phone: number; with_website: number; with_title: number }; sample: Record<string, string | number | boolean | null>[] };
 
 const LABEL: Record<Src, string> = { smartprospect: "SmartProspect", apollo: "Apollo", instantly: "Instantly SuperSearch", database: "Central Database (Growme + imports)" };
 const CREDIT_NOTE: Record<Src, string> = {
@@ -75,10 +75,11 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
   const [all, setAll] = useState(false); // default: a set number, so a run never asks for more than you meant to spend
   const [cap, setCap] = useState(100);
   const [err, setErr] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [dups, setDups] = useState<"skip" | "keep">("skip");
+  const [skipUsed, setSkipUsed] = useState(true);
+  const router = useRouter();
   const [runs, setRuns] = useState<RunRow[]>([]);
-  const [active, setActive] = useState<string | null>(null);
-  const [detail, setDetail] = useState<RunDetail | null>(null);
-  const ticking = useRef<string | null>(null);
 
   useEffect(() => {
     const p = profiles.find((x) => x.id === pid);
@@ -87,31 +88,7 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
   }, [pid, profiles]);
 
   const loadRuns = useCallback(async () => { try { setRuns(await api<RunRow[]>("/api/agent/runs")); } catch { /* list is optional */ } }, []);
-  const loadDetail = useCallback(async (id: string) => { try { setDetail(await api<RunDetail>(`/api/agent/runs/${id}`)); } catch (e) { setErr((e as Error).message); } }, []);
   useEffect(() => { loadRuns(); }, [loadRuns]);
-
-  // Keeps an open run moving: each tick works ~4 minutes server-side, then the next one starts.
-  const drive = useCallback(async (id: string) => {
-    if (ticking.current === id) return;
-    ticking.current = id;
-    try {
-      for (;;) {
-        const r = await api<{ status: string; error?: string }>(`/api/agent/runs/${id}/tick`, {});
-        await loadDetail(id);
-        if (r.status !== "running" || ticking.current !== id) break;
-        await new Promise((res) => setTimeout(res, 1500));
-      }
-    } catch (e) { setErr((e as Error).message); }
-    finally { if (ticking.current === id) ticking.current = null; loadRuns(); }
-  }, [loadDetail, loadRuns]);
-
-  // live refresh of the open run while the tick request is in flight
-  useEffect(() => {
-    if (!active) return;
-    loadDetail(active);
-    const t = setInterval(() => loadDetail(active), 5000);
-    return () => clearInterval(t);
-  }, [active, loadDetail]);
 
   async function check() {
     setChecking(true); setErr(null);
@@ -122,23 +99,15 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
   }
 
   async function start() {
-    if (!source) return;
-    setErr(null);
+    if (!source || starting) return;
+    setErr(null); setStarting(true);
     try {
-      const { id } = await api<{ id: string }>("/api/agent/runs", { icp_profile_id: pid, source, mode, verify, growme_fill: growme, max_new: all ? null : cap });
-      setActive(id); loadRuns(); drive(id);
-    } catch (e) { setErr((e as Error).message); }
-  }
-
-  async function act(id: string, action: "pause" | "resume" | "cancel") {
-    await api(`/api/agent/runs/${id}`, { action }).catch((e) => setErr((e as Error).message));
-    await loadDetail(id); loadRuns();
-    if (action === "resume") drive(id);
+      const { id } = await api<{ id: string }>("/api/agent/runs", { icp_profile_id: pid, source, mode, verify, growme_fill: growme, max_new: all ? null : cap, duplicates: dups, skip_used: skipUsed });
+      router.push(`/extraction?run=${id}`);
+    } catch (e) { setErr((e as Error).message); } finally { setStarting(false); }
   }
 
   const sel = scores?.find((s) => s.source === source);
-  const run = detail?.run;
-  const st = run?.stats ?? {};
 
   if (!profiles.length) return <div className="card p-6 text-sm">No ICP yet. <Link className="underline" href="/icp">Create one in ICP Studio</Link>, then come back here.</div>;
 
@@ -205,9 +174,9 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
               </div>
               <p className="text-sm text-slate-600">{mode === "free" ? (sel?.freeMode ?? "Free search data only, no emails.") : CREDIT_NOTE[source]}</p>
               <div className="space-y-2">
-                <Toggle on={verify} set={setVerify} disabled={!ready.millionverifier?.ready}>
-                  Verify new emails with MillionVerifier {!ready.millionverifier?.ready && <Link href="/integrations" className="text-xs underline">(add API key)</Link>}
-                  <span className="block text-xs text-slate-400">Cached for 90 days, so the same email is never paid for twice.</span>
+                <Toggle on={verify} set={setVerify} disabled={!ready.verify?.ready}>
+                  Verify new emails {!ready.verify?.ready && <Link href="/integrations" className="text-xs underline">(add a MillionVerifier or Email Awesome key)</Link>}
+                  <span className="block text-xs text-slate-400">Free built-in check first{ready.millionverifier?.ready ? " → MillionVerifier" : ""}{ready.emailawesome?.ready ? ` → Email Awesome${ready.millionverifier?.ready ? " for catch-all / unknown" : ""}` : ""}. Each email stops at the first clear answer, and results are cached for 90 days, so the same email is never paid for twice.</span>
                 </Toggle>
                 <Toggle on={growme} set={setGrowme} disabled={!ready.growme?.ready}>
                   Fill missing website / company phone / industry with the Growme API
@@ -231,70 +200,39 @@ export default function ExtractionAgent({ profiles, ready, initialId }: { profil
                 </div>
                 <p className="mt-1.5 text-xs text-slate-500">{costNote(source, mode, all ? sel?.total ?? null : cap)}</p>
               </div>
+              <div>
+                <div className="text-sm font-medium">Records already in your database</div>
+                <div className="mt-1.5 inline-flex rounded-md border border-slate-300 p-0.5 text-sm">
+                  {([["skip", "Skip them"], ["keep", "Keep them in this run"]] as const).map(([k, l]) => (
+                    <button key={k} type="button" onClick={() => setDups(k)} className={`rounded px-3 py-1 ${dups === k ? "bg-[var(--color-accent)] text-white" : "text-slate-600"}`}>{l}</button>
+                  ))}
+                </div>
+                <p className="mt-1 text-xs text-slate-500">{dups === "skip" ? "Anyone you already have is left out of this run." : "Anyone you already have is added to this run's results and download, without paying for them again. They don't count toward the number above."}</p>
+                {dups === "keep" && <label className="mt-1 flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" className="accent-[var(--color-accent)]" checked={skipUsed} onChange={(e) => setSkipUsed(e.target.checked)} /> Still leave out records already used in a campaign</label>}
+                <p className="mt-1 text-xs text-slate-500">Records on the suppression / do-not-contact list are always left out. Every check runs before any paid lookup, so duplicates and DNC records never cost credits. <Link className="underline" href="/quality">Manage the list</Link></p>
+              </div>
               <p className="text-xs text-slate-500">The count is new records only: the agent skips anyone already in the database (email, LinkedIn or name + domain) and re-checks every record against the ICP. The main download holds only complete records (first + last name, title, email, personal phone, company, website) in the 23-column format.</p>
-              <button className="btn-primary" onClick={start}>Start extraction from {LABEL[source]}</button>
+              <button className="btn-primary" disabled={starting} onClick={start}>{starting ? "Starting…" : `Start extraction from ${LABEL[source]}`}</button>
             </div>
           </div>
         )}
         {err && <p className="mt-3 rounded bg-red-50 px-3 py-2 text-sm text-red-700">{err}</p>}
       </section>
 
-      {/* Active run */}
-      {run && (
-        <section className="card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <div className="font-semibold">{run.name}</div>
-              <div className="text-xs text-slate-500">{run.mode === "free" ? "Without credits" : "With credits"}{run.verify ? " · MillionVerifier" : ""}{run.growme_fill ? " · Growme fill" : ""}{run.max_new ? ` · stop at ${fmt(run.max_new)}` : " · everything"}</div>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <span className="rounded bg-slate-100 px-2 py-1 text-xs font-medium capitalize">{run.status}</span>
-              {run.status === "running" && <button className="btn-ghost" onClick={() => act(run.id, "pause")}>Pause</button>}
-              {(run.status === "paused" || run.status === "failed") && <button className="btn-ghost" onClick={() => act(run.id, "resume")}>Resume</button>}
-              {["running", "paused", "failed"].includes(run.status) && <button className="btn-danger" onClick={() => act(run.id, "cancel")}>Stop</button>}
-              <a className="btn-primary" href={`/api/agent/runs/${run.id}/export?complete=1`}>Download complete records ({fmt(detail?.counts.complete)})</a>
-              <a className="btn-ghost" href={`/api/agent/runs/${run.id}/export`}>All records ({fmt(detail?.counts.total)})</a>
-            </div>
-          </div>
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-            {[["Available", st.available], ["New", (st.new ?? 0) + (st.owned ?? 0)], ["Already had", st.skipped_existing], ["Outside ICP", st.skipped_icp],
-              ["With email", detail?.counts.with_email], ["Personal phone", detail?.counts.with_phone], ["Complete", detail?.counts.complete], ["Credits", st.credits]].map(([k, v]) => (
-              <div key={String(k)} className="rounded border border-slate-200 p-2"><div className="text-[10px] uppercase tracking-wide text-slate-400">{k}</div><div className="tabular text-lg font-semibold">{fmt(v as number)}</div></div>
-            ))}
-          </div>
-          {run.status === "running" && <p className="mt-2 text-xs text-slate-500">Working… keep this tab open for the fastest run. If you close it, nothing is lost: open the run again from the list below to continue (the daily schedule also moves it along).</p>}
-          {run.error && run.status !== "completed" && <p className="mt-2 text-xs text-red-600">{run.error}</p>}
-          <div className="mt-3 grid gap-3 lg:grid-cols-2">
-            <div className="max-h-56 overflow-y-auto rounded bg-slate-50 p-2 font-mono text-[11px] text-slate-600">
-              {[...(st.log ?? [])].reverse().map((l, i) => <div key={i}>{l}</div>)}
-            </div>
-            <div className="max-h-56 overflow-auto rounded border border-slate-200">
-              <table className="w-full text-xs">
-                <thead className="bg-slate-50"><tr>{["", "Name", "Title", "Company", "Website", "Email", "Phone"].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
-                <tbody>{detail?.sample.map((r, i) => (
-                  <tr key={i} className="border-t border-slate-100">
-                    <td className="td text-xs" title={r.complete ? "complete" : "missing a required field"}>{r.complete ? "✓" : "·"}</td>
-                    <td className="td text-xs">{[r.first_name, r.last_name].filter(Boolean).join(" ")}</td><td className="td text-xs">{r.title}</td>
-                    <td className="td text-xs">{r.company}</td><td className="td text-xs">{r.domain ?? ""}</td><td className="td text-xs">{r.email ?? ""}</td><td className="td text-xs">{r.phone ?? (r.company_phone ? <span className="text-slate-400" title="company switchboard, doesn't count">{String(r.company_phone)} (co.)</span> : "")}</td>
-                  </tr>))}</tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {/* History */}
+      {/* Recent runs: watched and controlled in the Extraction Center */}
       <section className="card overflow-hidden">
-        <div className="border-b border-slate-100 px-4 py-2 text-xs font-semibold uppercase tracking-wider text-slate-400">Runs</div>
+        <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Recent runs</span>
+          <Link className="text-xs text-[var(--color-accent)] underline" href="/extraction">Open Extraction Center</Link>
+        </div>
         {!runs.length ? <p className="p-4 text-sm text-slate-400">No runs yet.</p> : (
           <table className="w-full">
-            <thead className="bg-slate-50"><tr>{["Run", "Source", "Mode", "New", "Status", ""].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
-            <tbody>{runs.map((r) => (
+            <thead className="bg-slate-50"><tr>{["Run", "Source", "Mode", "New", "Status"].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+            <tbody>{runs.slice(0, 8).map((r) => (
               <tr key={r.id} className="border-t border-slate-100">
-                <td className="td"><button className="text-left underline" onClick={() => { setActive(r.id); if (r.status === "running") drive(r.id); }}>{r.icp_name ?? r.name}</button><div className="text-[11px] text-slate-400">{new Date(r.created_at).toLocaleString()}</div></td>
+                <td className="td"><Link className="underline" href={`/extraction?run=${r.id}`}>{r.icp_name ?? r.name}</Link><div className="text-[11px] text-slate-400">{new Date(r.created_at).toLocaleString()}</div></td>
                 <td className="td text-xs">{LABEL[r.source]}</td><td className="td text-xs">{r.mode === "free" ? "No credits" : "Credits"}</td>
                 <td className="td tabular text-xs">{fmt((r.stats.new ?? 0) + (r.stats.owned ?? 0))}</td><td className="td text-xs capitalize">{r.status}</td>
-                <td className="td text-right"><a className="text-xs underline" href={`/api/agent/runs/${r.id}/export?complete=1`}>Complete CSV</a></td>
               </tr>))}</tbody>
           </table>
         )}

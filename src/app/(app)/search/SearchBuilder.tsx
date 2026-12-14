@@ -347,8 +347,8 @@ export default function SearchBuilder({ profiles, initialId, ready, origins }: {
           <button className="btn-primary w-full justify-center py-2" disabled={busy || issues.length > 0 || !ready[source]?.ready} onClick={launch}>{busy ? "Starting…" : `Start job with ${srcLabel}`}</button>
           <div className="border-t border-slate-100 pt-3 text-xs">
             <div className="mb-1 font-medium text-slate-500">Other connectors</div>
-            {(["millionverifier", "smartlead"] as const).map((p) => (
-              <div key={p} className="flex justify-between py-0.5"><span>{p === "millionverifier" ? "MillionVerifier" : "Smartlead handoff"}</span><span className={ready[p]?.ready ? "text-emerald-700" : "text-amber-700"}>{ready[p]?.ready ? "ready" : <Link className="underline" href="/integrations">{ready[p]?.reason}</Link>}</span></div>
+            {(["millionverifier", "emailawesome", "smartlead"] as const).map((p) => (
+              <div key={p} className="flex justify-between py-0.5"><span>{p === "millionverifier" ? "MillionVerifier" : p === "emailawesome" ? "Email Awesome" : "Smartlead handoff"}</span><span className={ready[p]?.ready ? "text-emerald-700" : "text-amber-700"}>{ready[p]?.ready ? "ready" : <Link className="underline" href="/integrations">{ready[p]?.reason}</Link>}</span></div>
             ))}
           </div>
         </div>

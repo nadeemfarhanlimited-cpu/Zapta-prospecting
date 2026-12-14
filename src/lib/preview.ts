@@ -115,7 +115,7 @@ async function instantly(f: IcpFilters, limit: number): Promise<PreviewResult> {
  * A field the record doesn't have (no state, no headcount, no country) counts as "unknown" and the record stays in;
  * only a value that contradicts the ICP removes it. Growme exports often lack state/headcount, so this keeps them visible.
  */
-export function databaseWhere(f: IcpFilters, origins: string[], opts: { excludeExtracted?: boolean } = {}) {
+export function databaseWhere(f: IcpFilters, origins: string[], opts: { excludeExtracted?: boolean; skipUsed?: boolean } = {}) {
   const where: string[] = [], args: unknown[] = [];
   const $ = (v: unknown) => { args.push(v); return `$${args.length}`; };
   const like = (xs: string[]) => xs.map((x) => `%${x.toLowerCase()}%`);
@@ -146,7 +146,15 @@ export function databaseWhere(f: IcpFilters, origins: string[], opts: { excludeE
   if (state === "required" && max != null) where.push(`coalesce(co.employee_count, co.employee_min, 0) <= ${$(max)}`);
   if (origins.length) where.push(`c.data_source = any(${$(origins)})`);
   where.push(`c.email_status <> all(${$(["invalid", "disposable"])})`);
-  if (opts.excludeExtracted) where.push("not exists (select 1 from extraction_run_contacts x where x.contact_id = c.id)");
+  if (opts.excludeExtracted) {
+    where.push("not exists (select 1 from extraction_run_contacts x where x.contact_id = c.id)");
+    // never hand out anything on the suppression / do-not-contact list
+    where.push(`not exists (select 1 from suppression_list s where (s.type='email' and s.value=c.email_normalized)
+      or (s.type='domain' and (s.value=co.domain or s.value=split_part(c.email_normalized,'@',2))) or (s.type='linkedin' and s.value=c.linkedin_normalized)
+      or (s.type='company' and s.value=co.normalized_name)
+      or (s.type='phone' and s.value in (right(regexp_replace(coalesce(c.phone,''),'\\D','','g'),10), right(regexp_replace(coalesce(co.phone,''),'\\D','','g'),10))))`);
+  }
+  if (opts.skipUsed) where.push("c.usage_status <> 'Used'");
   return { where: where.length ? `where ${where.join(" and ")}` : "", args };
 }
 

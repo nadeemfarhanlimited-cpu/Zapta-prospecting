@@ -9,7 +9,7 @@ import * as apollo from "../providers/apollo";
 import { ProviderError } from "../providers/http";
 import { qualifyCompany, qualifyContact, titleMatches, type Decision } from "../qualify";
 import { suppressionReason, upsertCompany, upsertContact } from "../store";
-import { applyVerification, verifyWithCache } from "../verify";
+import { applyVerification, verifiersReady, verifyWithCache } from "../verify";
 import { nameDomainKey, normCompanyName } from "../normalize";
 import { DEFAULT_OPTIONS, STAGES, type JobOptions, type StageKey } from "./stages";
 
@@ -473,7 +473,7 @@ const emailVerification: Handler = async ({ job, o, step }) => {
     if (["valid", "catch_all"].includes(status)) passed++; else if (["invalid", "disposable", "no_email"].includes(status)) failed++;
     await q("update job_people set state='verified', updated_at=now() where id=$1", [b.id]);
   });
-  if (!step.cursor.warned && reasons.unverified && !(await providerReady("millionverifier")).ready) {
+  if (!step.cursor.warned && reasons.unverified && !(await verifiersReady()).any) {
     await log(job.id, "email_verification", "warn", "No email verification provider configured — emails stay 'unverified' and contacts go to review.");
     await saveCursor(job.id, "email_verification", { warned: true });
   }

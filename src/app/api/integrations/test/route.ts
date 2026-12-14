@@ -2,6 +2,7 @@ import { handler } from "@/lib/route";
 import { setIntegrationStatus, type ProviderId } from "@/lib/integrations";
 import { testApollo, PlanLimitedError } from "@/lib/providers/apollo";
 import { testMillionVerifier } from "@/lib/providers/millionverifier";
+import { testEmailAwesome } from "@/lib/providers/emailawesome";
 import { testSmartlead } from "@/lib/providers/smartlead";
 import { interpretIcp } from "@/lib/icp/claude";
 import { testSmartProspect } from "@/lib/providers/smartprospect";
@@ -18,6 +19,7 @@ import { audit } from "@/lib/audit";
 const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
   apollo: testApollo,
   millionverifier: testMillionVerifier,
+  emailawesome: testEmailAwesome,
   smartlead: testSmartlead,
   smartprospect: testSmartProspect,
   growme: testGrowme,

@@ -22,15 +22,17 @@ const PAGE1 = [
 ];
 const PAGE2 = [person("s5", "Al", "Ray", "Property Manager", "Mid Co", "midco.com"), person("s6", "Bo", "King", "Leasing Manager", "Mid Co", "midco.com")];
 const calls: string[] = [];
+let lastSpKey: string | null = null;
 let instProgress = 0;
 const importLimits: number[] = [];
 
 beforeAll(() => {
   psql(`drop database if exists ${DB}`); psql(`create database ${DB}`);
-  execSync(`psql -h /tmp/pg -p 5433 -U postgres -d ${DB} -q -v ON_ERROR_STOP=1 -f /tmp/pg/auth_stub.sql -f supabase/migrations/0001_init.sql -f supabase/migrations/0002_smartprospect.sql -f supabase/migrations/0003_extraction_agent.sql`, { stdio: "pipe" });
+  execSync(`psql -h /tmp/pg -p 5433 -U postgres -d ${DB} -q -v ON_ERROR_STOP=1 -f /tmp/pg/auth_stub.sql -f supabase/migrations/0001_init.sql -f supabase/migrations/0002_smartprospect.sql -f supabase/migrations/0003_extraction_agent.sql -f supabase/migrations/0004_verification_waterfall.sql -f supabase/migrations/0005_extraction_center.sql`, { stdio: "pipe" });
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const u = new URL(url);
     calls.push(u.host + u.pathname);
+    if (u.host === "prospect-api.smartlead.ai") lastSpKey = u.searchParams.get("api_key");
     const json = (b: unknown) => new Response(JSON.stringify(b), { status: 200, headers: { "content-type": "application/json" } });
     const body = init?.body ? JSON.parse(init.body as string) : {};
     if (u.pathname.endsWith("/search-contacts/find-emails"))
@@ -104,6 +106,60 @@ describe("extraction agent", () => {
     expect(r2?.stats.new ?? 0).toBe(0);
     expect(r2?.stats.skipped_existing).toBe(5);
     expect(calls.filter((c) => c.endsWith("find-emails")).length).toBe(before);
+    expect(r2?.stats.credits_avoided).toBe(6); // 5 duplicates + 1 outside ICP never reached a paid lookup
+
+    // the live feed says what happened to every record
+    const { q } = await import("@/lib/db");
+    const ev = Object.fromEntries((await q<{ outcome: string; n: number }>("select outcome, count(*)::int n from extraction_run_events where run_id=$1 group by 1", [id])).map((r) => [r.outcome, r.n]));
+    expect(ev).toEqual({ saved: 4, duplicate_skipped: 1, outside_icp: 1 });
+    const withEmail = await q("select 1 from extraction_run_events where run_id=$1 and outcome='saved' and email is not null", [id]);
+    expect(withEmail.length).toBe(4); // emails found later are shown on the feed line
+  });
+
+  it("keeps duplicates when asked (without paying again) and always leaves out suppressed / DNC records", async () => {
+    const { q } = await import("@/lib/db");
+    await q("insert into suppression_list(type, value, reason, source) values ('domain','acmepm.com','client asked','manual')");
+    await q("update contacts set usage_status='Used' where first_name='Al' and last_name='Ray'");
+    const { createRun, tickRun } = await import("@/lib/agent/run");
+    const before = calls.filter((c) => c.endsWith("find-emails")).length;
+    const id = await createRun({ name: "keep dups", icpProfileId: null, filters: await icp(), source: "smartprospect", mode: "credits", verify: false, growmeFill: false, maxNew: null, userId: null, duplicates: "keep", skipUsed: true });
+    const run = await tickRun(id, 120_000);
+    expect(run?.status).toBe("completed");
+    expect(run?.stats.suppressed).toBe(2);        // s1, s2 at acmepm.com
+    expect(run?.stats.kept_duplicates).toBe(2);   // s3 (Ex Isting) and s6 (Bo King)
+    expect(run?.stats.skipped_existing).toBe(1);  // s5 (Al Ray) was already used in a campaign
+    expect(run?.stats.new ?? 0).toBe(0);
+    expect(calls.filter((c) => c.endsWith("find-emails")).length).toBe(before); // nothing paid for
+    const { fetchExportRecords } = await import("@/lib/exportQuery");
+    expect((await fetchExportRecords({ run_id: id })).length).toBe(2); // kept duplicates are in the run's download
+    const ev = Object.fromEntries((await q<{ outcome: string; n: number }>("select outcome, count(*)::int n from extraction_run_events where run_id=$1 group by 1", [id])).map((r) => [r.outcome, r.n]));
+    expect(ev).toEqual({ suppressed: 2, duplicate_kept: 2, duplicate_skipped: 1, outside_icp: 1 });
+    await q("delete from suppression_list"); await q("update contacts set usage_status='Unused'");
+  });
+
+  it("uses a separate SmartProspect key when one is saved, and the Smartlead key otherwise", async () => {
+    const { q } = await import("@/lib/db");
+    const { encryptSecret } = await import("@/lib/crypto");
+    const { smartProspectKey, getSecret } = await import("@/lib/integrations");
+    expect(await smartProspectKey()).toBe("test-sl-key");
+    await q("insert into integrations(provider, enabled, secret_ciphertext, status) values ('smartprospect', true, $1, 'configured') on conflict (provider) do update set secret_ciphertext=excluded.secret_ciphertext", [encryptSecret("free-account-2")]);
+    expect(await smartProspectKey()).toBe("free-account-2");
+    expect(await getSecret("smartlead")).toBe("test-sl-key"); // campaign sending is unaffected
+    const { testSmartProspect } = await import("@/lib/providers/smartprospect");
+    await testSmartProspect();
+    expect(lastSpKey).toBe("free-account-2");
+    await q("update integrations set secret_ciphertext=null where provider='smartprospect'");
+    expect(await smartProspectKey()).toBe("test-sl-key");
+  });
+
+  it("matches do-not-contact phone numbers in any format", async () => {
+    const { q, pool } = await import("@/lib/db");
+    const { suppressionReason } = await import("@/lib/store");
+    const { phoneKey } = await import("@/lib/normalize");
+    await q("insert into suppression_list(type, value, reason, source) values ('phone',$1,'DNC','manual')", [phoneKey("+1 (512) 555-0142")]);
+    expect(await suppressionReason(pool(), { email: null, domain: null, companyName: null, linkedin: null, phones: ["512.555.0142"] })).toMatch(/do-not-contact phone/);
+    expect(await suppressionReason(pool(), { email: null, domain: null, companyName: null, linkedin: null, phones: ["512 555 0143"] })).toBeNull();
+    await q("delete from suppression_list");
   });
 
   it("a rejected request fails the run instead of retrying forever", async () => {
