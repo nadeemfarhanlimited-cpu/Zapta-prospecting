@@ -8,6 +8,7 @@ import { interpretIcp } from "@/lib/icp/claude";
 import { testSmartProspect } from "@/lib/providers/smartprospect";
 import { testGrowme } from "@/lib/providers/growme";
 import { testInstantly } from "@/lib/providers/instantly";
+import { testContactOut, testProspeo, testSnov } from "@/lib/providers/enrichers";
 import type { AiProvider } from "@/lib/icp/claude";
 
 async function testAi(p: AiProvider) {
@@ -27,6 +28,9 @@ const TESTS: Partial<Record<ProviderId, () => Promise<string>>> = {
   openai: () => testAi("openai"),
   gemini: () => testAi("gemini"),
   instantly: testInstantly,
+  prospeo: testProspeo,
+  contactout: testContactOut,
+  snov: testSnov,
 };
 
 export const maxDuration = 120;

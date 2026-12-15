@@ -66,6 +66,13 @@ Run the tests: `npm test`. This needs a local Postgres on socket `/tmp/pg`, port
 
 ---
 
+## Extraction Center: downloads, coverage and enrichment
+
+- **Download CSV** offers: all extracted records, verified emails only (Valid), valid + catch-all, records with an email, records with a personal phone, and complete records. Every run file has the 23 standard columns plus **Email Status** and **Verified At**.
+- **Complete** = first + last name, title, a usable email (not invalid / throwaway), company and website. A phone is no longer required.
+- **Data coverage** shows how many of the run's records have each field (email, verified email, personal / company phone, website, LinkedIn, location, industry, headcount…).
+- **Enrich this run**: pick Prospeo, ContactOut, Snov.io and/or Apollo in the order to try them, choose emails and/or phones, optionally verify what is found and cap the number of lookups. Each provider only gets the records still missing data, and a provider is never asked twice about the same person. Phones come from Prospeo (10 credits each) and ContactOut; Snov.io and Apollo find emails only. Add their keys in **Source Integrations** (Snov.io as `client_id:client_secret`). No database migration is needed.
+
 ## CSV mapping (decisions to confirm)
 
 Headers are fixed to your sample file. How each column is filled:

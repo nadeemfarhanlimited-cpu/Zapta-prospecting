@@ -252,3 +252,20 @@ describe("extraction agent helpers", () => {
     expect(hookRows({ leads: [{ email: "x@y.com" }, { email: "z@y.com" }] })).toHaveLength(2);
   });
 });
+
+describe("run export with verification columns", () => {
+  const base = { contact_id: "1", first_name: "Ann", last_name: "Lee", title: "Owner", job_level: null, email: "ann@acme.com", email_normalized: "ann@acme.com", phone: null, linkedin_url: null,
+    city: null, state: null, country: null, headline: null, summary: null, department: null, usage_status: "Unused", data_source: "apollo",
+    company_name: "Acme", company_domain: "acme.com", company_phone: null, company_industry: null, company_subindustry: null, company_description: null, company_employee_count: null } as ExportRecord;
+  it("appends Email Status and Verified At after the 23 standard columns", () => {
+    const { csv } = buildCsv([{ ...base, email_status: "valid", email_verified_at: "2026-12-15T10:00:00Z" }], { bom: false, verification: true });
+    const [head, row] = csv.trim().split("\r\n");
+    expect(head.split(",").slice(-2)).toEqual(["Email Status", "Verified At"]);
+    expect(head.split(",")).toHaveLength(25);
+    expect(row.split(",").slice(-2)).toEqual(["Valid", "2026-12-15"]);
+  });
+  it("keeps the 23 columns when verification is off", () => {
+    const { csv } = buildCsv([base], { bom: false });
+    expect(csv.split("\r\n")[0].split(",")).toHaveLength(23);
+  });
+});

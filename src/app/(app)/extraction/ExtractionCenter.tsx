@@ -13,13 +13,21 @@ type Stats = {
 type Run = {
   id: string; name: string; source: Src; mode: "free" | "credits"; verify: boolean; growme_fill: boolean; max_new: number | null; status: string; stats: Stats;
   error: string | null; created_at: string; updated_at?: string; icp_name?: string | null; duplicates?: "skip" | "keep"; skip_used?: boolean; cursor?: Record<string, unknown>;
-};
+} & { stats: { enrich?: EnrichState } };
 type Counts = {
   total: number; with_email: number; valid: number; invalid: number; catch_all: number; unknown: number; disposable: number; unverified: number; complete: number;
   new_records: number; kept: number; verifying: number; with_phone: number; with_company_phone: number; with_website: number; with_title: number;
+  with_linkedin: number; with_name: number; with_company: number; with_location: number; with_industry: number; with_headcount: number;
+  with_any_phone: number; with_email_and_phone: number; deliverable: number; valid_with_phone: number; missing_email: number; missing_phone: number;
+};
+type Enricher = { id: string; label: string; email: boolean; phone: boolean; note: string; ready: boolean; reason: string | null };
+type EnrichState = {
+  status: "running" | "done" | "stopped" | "failed"; providers: string[]; email: boolean; phone: boolean; verify: boolean; limit: number | null;
+  step: number; processed: number; emails_found: number; phones_found: number; by_provider: Record<string, { tried: number; emails: number; phones: number }>;
+  error?: string | null; started_at: string; finished_at?: string | null;
 };
 type Event = { id: number; at: string; outcome: string; name: string | null; title: string | null; company: string | null; email: string | null; email_status: string | null; reason: string | null };
-type Detail = { run: Run; counts: Counts; sample: Record<string, string | number | boolean | null>[]; events: Event[]; eventCounts: Record<string, number>; suppressionSize: number };
+type Detail = { run: Run; counts: Counts; sample: Record<string, string | number | boolean | null>[]; events: Event[]; eventCounts: Record<string, number>; suppressionSize: number; enrichers?: Enricher[] };
 
 const LABEL: Record<Src, string> = { smartprospect: "SmartProspect", apollo: "Apollo", instantly: "Instantly SuperSearch", database: "Central Database" };
 const fmt = (n: number | null | undefined) => (n == null ? "—" : Number(n).toLocaleString("en-US"));
@@ -68,6 +76,174 @@ function Drop({ n, label }: { n?: number; label: string }) {
       <span className="text-lg leading-none">→</span>
       {!!n && <span className="mt-1 whitespace-nowrap rounded bg-slate-100 px-1 text-[10px] text-slate-500" title={label}>−{fmt(n)}</span>}
     </div>
+  );
+}
+
+/* ───────────── downloads ───────────── */
+function DownloadMenu({ runId, c, verify }: { runId: string; c?: Counts; verify: boolean }) {
+  const opts: { set: string; label: string; n?: number; hint: string }[] = [
+    { set: "all", label: "All extracted records", n: c?.total, hint: "Everything this run saved" },
+    { set: "valid", label: "Verified emails only", n: c?.valid, hint: verify ? "Email status = Valid" : "Turn on verification, or verify from Contacts" },
+    { set: "deliverable", label: "Valid + catch-all", n: c?.deliverable, hint: "Adds catch-all emails (riskier)" },
+    { set: "with_email", label: "Records with an email", n: c?.with_email, hint: "Any status, not checked or checked" },
+    { set: "with_phone", label: "Records with a personal phone", n: c?.with_phone, hint: "For calling lists" },
+    { set: "complete", label: "Complete records", n: c?.complete, hint: "Name, title, usable email, company, website" },
+  ];
+  return (
+    <details className="relative">
+      <summary className="btn-primary cursor-pointer list-none">Download CSV ▾</summary>
+      <div className="absolute right-0 z-20 mt-1 w-80 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg">
+        {opts.map((o) => (
+          <a key={o.set} href={`/api/agent/runs/${runId}/export?set=${o.set}`} className={`flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2 last:border-0 hover:bg-slate-50 ${o.n === 0 ? "pointer-events-none opacity-50" : ""}`}>
+            <span className="min-w-0"><span className="block text-sm font-medium">{o.label}</span><span className="block text-[11px] text-slate-500">{o.hint}</span></span>
+            <span className="tabular shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-semibold">{fmt(o.n)}</span>
+          </a>
+        ))}
+        <p className="bg-slate-50 px-3 py-1.5 text-[11px] text-slate-500">Every file has the 23 standard columns plus Email Status and Verified At.</p>
+      </div>
+    </details>
+  );
+}
+
+/* ───────────── data coverage ───────────── */
+function Coverage({ c }: { c: Counts }) {
+  const rows: [string, number, string?][] = [
+    ["First + last name", c.with_name], ["Job title", c.with_title], ["Email (any)", c.with_email, "emerald"], ["Verified email", c.valid, "emerald"],
+    ["Valid + catch-all", c.deliverable], ["Personal phone", c.with_phone, "sky"], ["Company phone", c.with_company_phone, "sky"], ["Any phone", c.with_any_phone, "sky"],
+    ["Email + personal phone", c.with_email_and_phone], ["Website", c.with_website], ["Company name", c.with_company], ["LinkedIn URL", c.with_linkedin],
+    ["Location", c.with_location], ["Industry", c.with_industry], ["Headcount", c.with_headcount],
+  ];
+  const bar: Record<string, string> = { emerald: "bg-emerald-500", sky: "bg-sky-500" };
+  return (
+    <section className="card p-4">
+      <div className="mb-3 flex items-baseline justify-between">
+        <h3 className="text-sm font-semibold">Data coverage</h3>
+        <span className="text-xs text-slate-400">How many of the {fmt(c.total)} records have each field</span>
+      </div>
+      <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2 lg:grid-cols-3">
+        {rows.map(([k, n, tone]) => {
+          const pct = c.total ? Math.round((n / c.total) * 100) : 0;
+          return (
+            <div key={k}>
+              <div className="flex justify-between text-xs"><span className="text-slate-600">{k}</span><span className="tabular font-medium">{fmt(n)} <span className="text-slate-400">({pct}%)</span></span></div>
+              <div className="mt-1 h-1.5 rounded bg-slate-100"><div className={`h-1.5 rounded ${bar[tone ?? ""] ?? "bg-[var(--color-accent)]"}`} style={{ width: `${pct}%` }} /></div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+/* ───────────── enrichment ───────────── */
+function EnrichPanel({ run, c, enrichers, onChange }: { run: Run; c?: Counts; enrichers: Enricher[]; onChange: () => void }) {
+  const st = run.stats.enrich;
+  const [order, setOrder] = useState<string[]>([]);
+  const [email, setEmail] = useState(true), [phone, setPhone] = useState(false), [verify, setVerify] = useState(true);
+  const [limit, setLimit] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState<string | null>(null);
+  const driving = useRef(false);
+  const ready = enrichers.filter((e) => e.ready);
+  const label = (id: string) => enrichers.find((e) => e.id === id)?.label ?? id;
+
+  const drive = useCallback(async () => {
+    if (driving.current) return;
+    driving.current = true;
+    try {
+      for (;;) {
+        const r = await api<{ state: EnrichState | null }>(`/api/agent/runs/${run.id}/enrich`, { action: "continue" });
+        onChange();
+        if (r.state?.status !== "running") break;
+        await new Promise((res) => setTimeout(res, 1500));
+      }
+    } catch (e) { setErr((e as Error).message); }
+    finally { driving.current = false; }
+  }, [run.id, onChange]);
+  useEffect(() => { if (st?.status === "running") drive(); }, [st?.status, drive]);
+
+  async function start() {
+    setBusy(true); setErr(null);
+    try {
+      await api(`/api/agent/runs/${run.id}/enrich`, { action: "start", providers: order, email, phone, verify, limit: limit ? Number(limit) : null });
+      onChange(); drive();
+    } catch (e) { setErr((e as Error).message); }
+    setBusy(false);
+  }
+  async function stop() { try { await api(`/api/agent/runs/${run.id}/enrich`, { action: "stop" }); onChange(); } catch (e) { setErr((e as Error).message); } }
+  const toggle = (id: string) => setOrder((o) => (o.includes(id) ? o.filter((x) => x !== id) : [...o, id]));
+  const move = (id: string, d: -1 | 1) => setOrder((o) => { const i = o.indexOf(id), j = i + d; if (j < 0 || j >= o.length) return o; const n = [...o]; [n[i], n[j]] = [n[j], n[i]]; return n; });
+  const running = st?.status === "running";
+
+  return (
+    <section className="card p-4">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-sm font-semibold">Enrich this run</h3>
+        <span className="text-xs text-slate-400">Fills missing emails and phones. Each provider only gets the records still missing data, so nothing is paid for twice.</span>
+      </div>
+      {err && <p className="mb-2 rounded bg-red-50 px-2 py-1 text-xs text-red-700">{err}</p>}
+
+      {st && (
+        <div className={`mb-3 rounded-md border px-3 py-2 text-xs ${running ? "border-sky-200 bg-sky-50" : st.status === "failed" ? "border-red-200 bg-red-50" : "border-slate-200 bg-slate-50"}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium">
+              {running ? `Enriching with ${label(st.providers[Math.min(st.step, st.providers.length - 1)])} (step ${Math.min(st.step + 1, st.providers.length)} of ${st.providers.length})…` : st.status === "done" ? "Last enrichment finished" : st.status === "failed" ? "Enrichment stopped with an error" : "Enrichment stopped"}
+            </span>
+            {running && <button className="btn-ghost !py-0.5 text-xs" onClick={stop}>Stop</button>}
+          </div>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-slate-600">
+            <span>Lookups: <b className="tabular">{fmt(st.processed)}</b>{st.limit ? ` / ${fmt(st.limit)}` : ""}</span>
+            {st.email && <span>Emails found: <b className="tabular text-emerald-700">{fmt(st.emails_found)}</b></span>}
+            {st.phone && <span>Phones found: <b className="tabular text-sky-700">{fmt(st.phones_found)}</b></span>}
+            {st.providers.map((p) => { const t = st.by_provider[p]; return t ? <span key={p}>{label(p)}: {fmt(t.tried)} checked · {fmt(t.emails)} emails{st.phone ? ` · ${fmt(t.phones)} phones` : ""}</span> : null; })}
+          </div>
+          {st.error && <p className="mt-1 text-red-700">{st.error}</p>}
+        </div>
+      )}
+
+      {!running && (
+        <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
+          <div>
+            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Providers, in the order they are tried</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {enrichers.map((e) => {
+                const i = order.indexOf(e.id);
+                return (
+                  <div key={e.id} className={`flex items-start gap-2 rounded-md border px-3 py-2 ${i >= 0 ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]" : "border-slate-200"} ${e.ready ? "" : "opacity-60"}`}>
+                    <input type="checkbox" className="mt-1" disabled={!e.ready} checked={i >= 0} onChange={() => toggle(e.id)} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 text-sm font-medium">
+                        {i >= 0 && <span className="flex h-4 w-4 items-center justify-center rounded-full bg-[var(--color-accent)] text-[10px] text-white">{i + 1}</span>}
+                        {e.label}
+                        <span className="text-[10px] font-normal text-slate-500">{[e.email && "email", e.phone && "phone"].filter(Boolean).join(" + ")}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">{e.ready ? e.note : <>Not connected. <Link className="underline" href="/integrations">Add the key</Link></>}</div>
+                    </div>
+                    {i >= 0 && order.length > 1 && (
+                      <div className="flex flex-col text-[10px] leading-none text-slate-500">
+                        <button onClick={() => move(e.id, -1)} title="Try earlier">▲</button><button onClick={() => move(e.id, 1)} title="Try later">▼</button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {!ready.length && <p className="mt-2 text-xs text-amber-700">No enrichment provider is connected yet. Add Prospeo, ContactOut, Snov.io or Apollo keys in <Link className="underline" href="/integrations">Source Integrations</Link>.</p>}
+          </div>
+          <div className="space-y-2 text-sm">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Find</div>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={email} onChange={(e) => setEmail(e.target.checked)} /> Missing emails <span className="tabular text-xs text-slate-500">({fmt(c?.missing_email)})</span></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={phone} onChange={(e) => setPhone(e.target.checked)} /> Missing personal phones <span className="tabular text-xs text-slate-500">({fmt(c?.missing_phone)})</span></label>
+            <label className="flex items-center gap-2"><input type="checkbox" checked={verify} disabled={!email} onChange={(e) => setVerify(e.target.checked)} /> Verify the emails found</label>
+            <label className="block text-xs text-slate-600">Max lookups (optional, to cap credits)
+              <input className="field mt-1 w-full" inputMode="numeric" placeholder="No limit" value={limit} onChange={(e) => setLimit(e.target.value.replace(/\D/g, ""))} />
+            </label>
+            <button className="btn-primary w-full justify-center" disabled={busy || !order.length || (!email && !phone) || run.status === "running"} onClick={start}>
+              {busy ? "Starting…" : run.status === "running" ? "Wait until extraction finishes" : `Enrich with ${order.length ? order.map(label).join(" → ") : "…"}`}
+            </button>
+            {phone && <p className="text-[11px] text-slate-500">Phones come from Prospeo (10 credits each) and ContactOut. Snov.io and Apollo only find emails here.</p>}
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -192,8 +368,7 @@ export default function ExtractionCenter({ initialRun }: { initialRun?: string }
                   {running && <button className="btn-ghost" onClick={() => act(run.id, "pause")}>Pause</button>}
                   {(run.status === "paused" || run.status === "failed") && <button className="btn-ghost" onClick={() => act(run.id, "resume").then(() => drive(run.id))}>Resume</button>}
                   {["running", "paused", "failed"].includes(run.status) && <button className="btn-danger" onClick={() => act(run.id, "cancel")}>Stop</button>}
-                  <a className="btn-primary" href={`/api/agent/runs/${run.id}/export?complete=1`}>Download complete ({fmt(c?.complete)})</a>
-                  <a className="btn-ghost" href={`/api/agent/runs/${run.id}/export`}>All records ({fmt(c?.total)})</a>
+                  <DownloadMenu runId={run.id} c={c} verify={run.verify} />
                 </div>
               </div>
               {target && (
@@ -264,8 +439,11 @@ export default function ExtractionCenter({ initialRun }: { initialRun?: string }
                   {!!c?.unverified && <Line k="Not checked" v={fmt(c.unverified)} />}
                 </Stage>
                 <Drop label="" />
-                <Stage n={9} title="Ready to export" value={fmt(c?.complete)} sub="complete records" tone="good" done={run.status === "completed"}>
-                  <div className="text-[11px] text-slate-400">First + last name, title, email, personal phone, company, website.</div>
+                <Stage n={9} title="Ready to export" value={fmt(c?.total)} sub="records you can download" tone="good" done={run.status === "completed"}>
+                  <Line k="Verified emails" v={fmt(c?.valid)} cls="text-emerald-700" />
+                  <Line k="Valid + catch-all" v={fmt(c?.deliverable)} />
+                  <Line k="Complete" v={fmt(c?.complete)} />
+                  <div className="text-[11px] text-slate-400">Complete = name, title, usable email, company, website.</div>
                   {run.growme_fill && <Line k="Growme filled" v={fmt(st.growme_filled)} />}
                 </Stage>
               </div>
@@ -277,6 +455,9 @@ export default function ExtractionCenter({ initialRun }: { initialRun?: string }
                 <div className="rounded-md border border-slate-200 px-3 py-2"><div className="text-[11px] uppercase tracking-wide text-slate-400">Cost per complete record</div><div className="tabular text-lg font-semibold">{credits && c?.complete ? ((st.credits ?? 0) / c.complete).toFixed(1) : "—"}</div><div className="text-[11px] text-slate-500">credits spent ÷ complete records</div></div>
               </div>
             </section>
+
+            {c && <Coverage c={c} />}
+            <EnrichPanel run={run} c={c} enrichers={detail.enrichers ?? []} onChange={() => loadDetail(run.id)} />
 
             {/* feed / records / log */}
             <section className="card overflow-hidden">

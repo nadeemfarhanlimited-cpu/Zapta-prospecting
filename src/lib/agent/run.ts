@@ -79,7 +79,7 @@ export async function setRunStatus(id: string, action: "pause" | "resume" | "can
   return q("update extraction_runs set status='cancelled', finished_at=now(), updated_at=now() where id=$1 and status in ('running','paused','failed')", [id]);
 }
 
-async function addStats(id: string, d: Partial<Record<(typeof STAT_KEYS)[number], number>> & { verified?: Record<string, number>; log?: string; available?: number | null; icp_reasons?: Record<string, number> }) {
+export async function addStats(id: string, d: Partial<Record<(typeof STAT_KEYS)[number], number>> & { verified?: Record<string, number>; log?: string; available?: number | null; icp_reasons?: Record<string, number> }) {
   const run = await q1<{ stats: Stats }>("select stats from extraction_runs where id=$1", [id]);
   const s: Stats = { ...(run?.stats ?? {}) };
   for (const k of STAT_KEYS) if (d[k]) s[k] = (s[k] ?? 0) + d[k]!;
@@ -265,7 +265,7 @@ async function spEmails(run: Run, stored: { contactId: string; rec: Rec }[]) {
 }
 
 /** Sets an email on a stored contact unless another contact already owns it. */
-async function setEmail(contactId: string, email: string, status: string | null, runId?: string) {
+export async function setEmail(contactId: string, email: string, status: string | null, runId?: string) {
   const e = normEmail(email);
   if (!e) return false;
   const taken = await q1("select 1 from contacts where email_normalized=$1 and id<>$2", [e, contactId]);
@@ -424,7 +424,7 @@ async function growmeFill(run: Run, budgetEnd: number) {
   return done;
 }
 
-async function verifyPass(run: Run, budgetEnd: number) {
+export async function verifyPass(run: Run, budgetEnd: number) {
   // Emails already waiting for Email Awesome are skipped; their result updates the contact when it arrives.
   const rows = await q<{ id: string; email_normalized: string }>(
     `select c.id, c.email_normalized from extraction_run_contacts x join contacts c on c.id=x.contact_id

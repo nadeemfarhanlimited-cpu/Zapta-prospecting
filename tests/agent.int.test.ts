@@ -229,10 +229,56 @@ describe("extraction agent", () => {
     expect(run?.stats.skipped_existing).toBe(1); // Rita came back from the capped SmartProspect run
     expect(importLimits.at(-1)).toBe(3);         // sized from the free count, never over Instantly's 500k max
     const { fetchExportRecords } = await import("@/lib/exportQuery");
-    // Ivy's lead carries a mobile number inside payload → picked up; Joe has none → not complete
-    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
+    // complete no longer needs a phone: both have name, title, email, company and website
+    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com", "joe@instpm.com"]);
+    // Ivy's lead carries a mobile number inside payload → picked up; Joe has none
+    expect((await fetchExportRecords({ run_id: id, has_phone: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
     const { pool } = await import("@/lib/db");
-    await pool().query("update companies set phone='+15125550100' where domain='instpm.com'"); // a company switchboard doesn't make Joe complete
-    expect((await fetchExportRecords({ run_id: id, complete_only: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
+    await pool().query("update companies set phone='+15125550100' where domain='instpm.com'"); // a company switchboard isn't a personal phone
+    expect((await fetchExportRecords({ run_id: id, has_phone: true })).map((r) => r.email)).toEqual(["ivy@instpm.com"]);
+  });
+
+  it("enrichment waterfall fills missing emails and phones, counts and verified export", async () => {
+    const { pool } = await import("@/lib/db");
+    const { startEnrichment, enrichTick } = await import("@/lib/enrich");
+    const { runCounts, fetchExportRecords } = await import("@/lib/exportQuery");
+    process.env.PROSPEO_API_KEY = "test-prospeo";
+    process.env.SNOV_API_KEY = "id:secret";
+    const run = (await pool().query("select id from extraction_runs where name='inst'")).rows[0];
+    await pool().query("update contacts set email=null, email_normalized=null, email_status='no_email', phone=null where email_normalized='joe@instpm.com'");
+    await pool().query("update contacts set email_status='valid' where email_normalized='ivy@instpm.com'");
+    const prev = (globalThis.fetch as unknown as (u: string, i?: RequestInit) => Promise<Response>);
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const u = new URL(url);
+      const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+      if (u.host === "api.snov.io") { seen.push("snov" + u.pathname); if (u.pathname.includes("oauth")) return json({ access_token: "t", expires_in: 3600 }); if (u.pathname.endsWith("/start")) return json({ data: { task_hash: "h" } }); return json({ status: "completed", data: [{ people: "Joe Park", result: [] }] }); }
+      if (u.host === "api.prospeo.io") {
+        seen.push("prospeo");
+        const b = JSON.parse(String(init?.body));
+        expect(b.data.company_website).toBe("instpm.com");
+        return json({ error: false, free_enrichment: false, person: { email: { status: "VERIFIED", email: "joe.park@instpm.com" }, mobile: { status: "VERIFIED", mobile: "+1 512 555 0199" } } });
+      }
+      return prev(url, init);
+    });
+    const before = await runCounts(run.id);
+    expect(before?.missing_email).toBe(1);
+    await startEnrichment(run.id, { providers: ["snov", "prospeo"], email: true, phone: true, verify: false, limit: null });
+    let st = await enrichTick(run.id, 60_000);
+    for (let i = 0; i < 3 && st?.status === "running"; i++) st = await enrichTick(run.id, 60_000);
+    expect(st?.status).toBe("done");
+    expect(st?.emails_found).toBe(1);
+    expect(st?.phones_found).toBe(1);
+    expect(seen[0]).toContain("snov"); // waterfall order kept: Snov first, Prospeo only for what Snov missed
+    const after = await runCounts(run.id);
+    expect(after?.with_email).toBe(2);
+    expect(after?.with_phone).toBe(2);
+    expect(after?.valid).toBe(2); // Prospeo "VERIFIED" kept because verification was off
+    expect((await fetchExportRecords({ run_id: run.id, email_status: ["valid"] })).map((r) => r.email).sort()).toEqual(["ivy@instpm.com", "joe.park@instpm.com"]);
+    // a second pass asks nobody again
+    seen.length = 0;
+    await startEnrichment(run.id, { providers: ["prospeo"], email: true, phone: true, verify: false, limit: null });
+    st = await enrichTick(run.id, 60_000);
+    expect(seen).toEqual([]);
   });
 });
