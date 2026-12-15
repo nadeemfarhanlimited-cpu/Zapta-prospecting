@@ -12,7 +12,7 @@ type Stats = {
 };
 type Run = {
   id: string; name: string; source: Src; mode: "free" | "credits"; verify: boolean; growme_fill: boolean; max_new: number | null; status: string; stats: Stats;
-  error: string | null; created_at: string; updated_at?: string; icp_name?: string | null; duplicates?: "skip" | "keep"; skip_used?: boolean; cursor?: Record<string, unknown>;
+  error: string | null; created_at: string; updated_at?: string; icp_name?: string | null; icp_profile_id?: string | null; filters?: unknown; duplicates?: "skip" | "keep"; skip_used?: boolean; cursor?: Record<string, unknown>;
 } & { stats: { enrich?: EnrichState } };
 type Counts = {
   total: number; with_email: number; valid: number; invalid: number; catch_all: number; unknown: number; disposable: number; unverified: number; complete: number;
@@ -76,6 +76,28 @@ function Drop({ n, label }: { n?: number; label: string }) {
       <span className="text-lg leading-none">→</span>
       {!!n && <span className="mt-1 whitespace-nowrap rounded bg-slate-100 px-1 text-[10px] text-slate-500" title={label}>−{fmt(n)}</span>}
     </div>
+  );
+}
+
+/* ───────────── the run's ICP ───────────── */
+function IcpActions({ run, onError }: { run: Run; onError: (m: string) => void }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  // Runs started from raw filters have no saved ICP: save their filters as one so they can be edited and re-run.
+  async function ensureProfile(): Promise<string | null> {
+    if (run.icp_profile_id) return run.icp_profile_id;
+    setBusy(true);
+    try {
+      const r = await api<{ id: string }>("/api/icp/profiles", { name: run.name, raw_text: "", filters: run.filters ?? {}, instruction: `Saved from extraction run "${run.name}"` });
+      return r.id;
+    } catch (e) { onError((e as Error).message); return null; } finally { setBusy(false); }
+  }
+  const go = async (to: "icp" | "search") => { const id = await ensureProfile(); if (id) router.push(to === "icp" ? `/icp?id=${id}` : `/search?profile=${id}`); };
+  return (
+    <>
+      <button className="btn-ghost" disabled={busy} onClick={() => go("icp")} title="Open this run's ICP in ICP Studio to change it">Edit ICP</button>
+      <button className="btn-ghost" disabled={busy} onClick={() => go("search")} title="Start a new extraction with this ICP">Run again</button>
+    </>
   );
 }
 
@@ -365,6 +387,7 @@ export default function ExtractionCenter({ initialRun }: { initialRun?: string }
                   <div className="mt-1 text-[11px] text-slate-400">Started {new Date(run.created_at).toLocaleString()} · last activity {ago(run.updated_at)}</div>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <IcpActions run={run} onError={setErr} />
                   {running && <button className="btn-ghost" onClick={() => act(run.id, "pause")}>Pause</button>}
                   {(run.status === "paused" || run.status === "failed") && <button className="btn-ghost" onClick={() => act(run.id, "resume").then(() => drive(run.id))}>Resume</button>}
                   {["running", "paused", "failed"].includes(run.status) && <button className="btn-danger" onClick={() => act(run.id, "cancel")}>Stop</button>}
